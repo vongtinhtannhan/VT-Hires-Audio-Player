@@ -1,0 +1,678 @@
+package hires.vppdangngoan.vthiresaudio.playback.mediaservice
+
+import android.content.ComponentName
+import android.content.Context
+import android.media.AudioManager
+import android.util.Base64
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.launch
+import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog
+
+data class PlaybackSnapshot(
+    val isPlaying: Boolean = false,
+    val currentIndex: Int = -1,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val shuffleEnabled: Boolean = false,
+    val currentTitle: String? = null,
+    val currentArtist: String? = null,
+    val queue: List<QueueEntry> = emptyList(),
+    val artworkData: ByteArray? = null,
+    val currentUri: String? = null,
+    val codec: String? = null,
+    val bitrate: Int? = null,
+    val sampleRate: Int? = null,
+    val bitDepth: Int? = null,
+    val fileSize: Long? = null,
+    val sourceLabel: String? = null,
+    val transportLabel: String? = null,
+    val outputDevice: String? = null,
+    val isBuffering: Boolean = false,
+    val errorMessage: String? = null,
+    val aac128Requested: Boolean = false,
+)
+
+data class PlaybackProgress(
+    val positionMs: Long = 0,
+    val durationMs: Long = 0
+)
+
+data class QueueEntry(val index: Int, val mediaId: String, val title: String?, val artist: String?, val entryId: String = "$index:$mediaId")
+
+private data class TrackPresentation(
+    val uri: String,
+    val title: String,
+    val artist: String?,
+    val sourceType: String?,
+    val codec: String?,
+    val bitrate: Int?,
+    val sampleRate: Int?,
+    val bitDepth: Int?,
+    val fileSize: Long?,
+    val durationMs: Long?,
+    val artwork: ByteArray?,
+)
+
+private sealed interface PendingQueueRequest {
+    data class Direct(val items: List<MediaItem>, val startIndex: Int) : PendingQueueRequest
+    data class Library(val sourceType: String, val selectedUri: String, val shuffle: Boolean, val quality: String = "all", val query: String = "") : PendingQueueRequest
+    data object Clear : PendingQueueRequest
+    data object Preparing : PendingQueueRequest
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class PlaybackController(context: Context, externalScope: CoroutineScope? = null) {
+    private val appContext = context.applicationContext
+    private val ownsScope = externalScope == null
+    private val scope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val persistence = appContext.getSharedPreferences("playback_state", Context.MODE_PRIVATE)
+    private var restoreAttempted = false
+    private var lastMetadataUri: String? = null
+    private val _snapshot = MutableStateFlow(PlaybackSnapshot())
+    val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
+    private val _progress = MutableStateFlow(PlaybackProgress())
+    val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
+    private var controller: MediaController? = null
+    private var pendingQueue: PendingQueueRequest? = null
+    private var pendingPlay = false
+    private var connectionJob: Job
+    private var progressJob: Job? = null
+    private var metadataJob: Job? = null
+    private var queueBuildJob: Job? = null
+    private var queueSnapshotJob: Job? = null
+    private var queuePersistenceJob: Job? = null
+    private var queueRequestId = 0L
+    private var queueAutoplay = false
+    private var cachedQueueSignature = ""
+    private var cachedQueueEntries: List<QueueEntry> = emptyList()
+    private var cachedEncodedQueue = ""
+    private var lastPersistenceAt = 0L
+    private var cachedTrackUri: String? = null
+    private var cachedArtworkData: ByteArray? = null
+    private var cachedCodec: String? = null
+    private var cachedBitrate: Int? = null
+    private var cachedSampleRate: Int? = null
+    private var cachedBitDepth: Int? = null
+    private var cachedFileSize: Long? = null
+    private var cachedDurationMs: Long? = null
+    private var cachedSourceLabel: String? = null
+    private var cachedSourceType: String? = null
+    private var cachedTitle: String? = null
+    private var cachedArtist: String? = null
+    private var cachedOutputDevice: String? = null
+    private var lastOutputCheckAt = 0L
+    private var clientError: String? = null
+
+    init {
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        connectionJob = scope.launch {
+            try {
+                controller = connectWithRetry(context, token).also {
+                it.addListener(object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (events.contains(Player.EVENT_TIMELINE_CHANGED) || events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) {
+                            cachedQueueSignature = ""
+                            queueSnapshotJob?.cancel()
+                            queueSnapshotJob = scope.launch { delay(180); publish(player) }
+                            publish(player, includeQueue = false)
+                        } else publish(player, includeQueue = false)
+                    }
+
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        clientError = null
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        android.util.Log.e("VTPlayback", "Playback failed for ${it.currentMediaItem?.mediaId}", error)
+                        DiagnosticLog.record(appContext, "playback", error)
+                        clientError = PlaybackPresentation.friendlyError(error.message, it.currentMediaItem?.mediaId)
+                        publish(it)
+                    }
+                })
+                publish(it)
+                it.repeatMode = persistence.getInt("repeat", it.repeatMode)
+                it.shuffleModeEnabled = persistence.getBoolean("shuffle", it.shuffleModeEnabled)
+                restoreQueue(it)
+                val request = pendingQueue
+                pendingQueue = null
+                when (request) {
+                    is PendingQueueRequest.Direct -> applyQueueSafely(it, request.items, request.startIndex)
+                    is PendingQueueRequest.Library -> sendLibraryQueue(it, request.sourceType, request.selectedUri, request.shuffle, pendingPlay, request.quality, request.query)
+                    PendingQueueRequest.Clear -> it.clearMediaItems()
+                    PendingQueueRequest.Preparing -> Unit
+                    null -> Unit
+                }
+                if (pendingPlay && request !is PendingQueueRequest.Library) it.play()
+                pendingPlay = false
+                progressJob?.cancel()
+                progressJob = scope.launch {
+                    _progress.subscriptionCount.distinctUntilChangedBy { count -> count > 0 }
+                        .collectLatest { observerCount ->
+                            val observed = observerCount > 0
+                            while (isActive) {
+                                // Karaoke needs 100 ms only while a visible UI observes progress.
+                                // New subscribers immediately receive a fresh position. Player events
+                                // still publish paused seeks; the 5 s maintenance persists playback.
+                                if (observed && it.isPlaying) publishProgress(it)
+                                if (it.currentMediaItem != null &&
+                                    android.os.SystemClock.elapsedRealtime() - lastOutputCheckAt >= 5_000L
+                                ) publish(it)
+                                delay(if (!observed) 5_000L else if (it.isPlaying) 100L else 1_000L)
+                            }
+                        }
+                }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                android.util.Log.e("VTPlayback", "Could not connect to PlaybackService", error)
+                DiagnosticLog.record(appContext, "playback-service", error)
+                reportError(error.message ?: "Không thể kết nối dịch vụ phát nhạc")
+            }
+        }
+    }
+
+    fun playFromSearch(query: String, extras: android.os.Bundle?) {
+        val requestId = beginQueueRequest()
+        queueBuildJob = scope.launch {
+            connectionJob.join()
+            if (requestId != queueRequestId) return@launch
+            val player = controller ?: return@launch
+            val request = MediaItem.Builder().setRequestMetadata(MediaItem.RequestMetadata.Builder()
+                .setSearchQuery(query).setExtras(extras).build()).build()
+            player.setMediaItem(request)
+            player.prepare()
+            player.play()
+        }
+    }
+
+    fun setQueue(items: List<MediaItem>, startIndex: Int = 0) {
+        if (items.isEmpty()) return
+        beginQueueRequest()
+        applyDirectQueue(items, startIndex)
+    }
+
+    /** Begin immediately at the tap, before any database/provider work can finish out of order. */
+    fun playPreparedQueue(shuffle: Boolean = false, prepare: suspend () -> Pair<List<MediaItem>, Int>) {
+        val requestId = beginQueueRequest()
+        queueAutoplay = true
+        if (controller == null) pendingQueue = PendingQueueRequest.Preparing
+        queueBuildJob = scope.launch {
+            try {
+                val (items, startIndex) = withContext(Dispatchers.Default) { prepare() }
+                ensureActive()
+                if (requestId != queueRequestId) return@launch
+                if (items.isEmpty()) {
+                    if (pendingQueue == PendingQueueRequest.Preparing) pendingQueue = null
+                    reportError("Không thể đọc bài hát đã chọn. Hãy kiểm tra quyền truy cập và nguồn nhạc.")
+                    return@launch
+                }
+                applyDirectQueue(items, startIndex)
+                setShuffleEnabled(shuffle)
+                if (queueAutoplay) play()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (requestId == queueRequestId) {
+                    if (pendingQueue == PendingQueueRequest.Preparing) pendingQueue = null
+                    reportError(error.message ?: "Không thể chuẩn bị danh sách phát")
+                }
+            }
+        }
+    }
+
+    private fun beginQueueRequest(): Long {
+        queueBuildJob?.cancel()
+        queueBuildJob = null
+        queueRequestId++
+        pendingPlay = false
+        queueAutoplay = false
+        controller?.sendCustomCommand(
+            androidx.media3.session.SessionCommand(CANCEL_PENDING_QUEUE_ACTION, android.os.Bundle.EMPTY),
+            android.os.Bundle.EMPTY,
+        )
+        return queueRequestId
+    }
+
+    private fun applyDirectQueue(items: List<MediaItem>, startIndex: Int) {
+        clientError = null
+        controller?.let {
+            applyQueueSafely(it, items, startIndex)
+        } ?: run { pendingQueue = PendingQueueRequest.Direct(items, startIndex.coerceIn(items.indices)) }
+    }
+    fun play() {
+        queueAutoplay = true
+        controller?.sendCustomCommand(
+            androidx.media3.session.SessionCommand(CANCEL_PENDING_QUEUE_ACTION, android.os.Bundle.EMPTY),
+            android.os.Bundle().apply { putBoolean("resume_autoplay", true) },
+        )
+        DiagnosticLog.record(appContext, "app-play", "UI requested play")
+        controller?.play() ?: run { pendingPlay = true }
+    }
+    fun pause() {
+        pendingPlay = false
+        queueAutoplay = false
+        controller?.sendCustomCommand(
+            androidx.media3.session.SessionCommand(CANCEL_PENDING_QUEUE_ACTION, android.os.Bundle.EMPTY),
+            android.os.Bundle().apply { putBoolean("cancel_autoplay", true) },
+        )
+        DiagnosticLog.record(appContext, "app-pause", "UI requested pause")
+        controller?.pause()
+    }
+    fun setSleepTimerMinutes(minutes: Int) = sendSleepTimer("time", minutes)
+    fun setSleepTimerSongs(songs: Int) = sendSleepTimer("songs", songs)
+    fun cancelSleepTimer() = sendSleepTimer("cancel", 0)
+    private fun sendSleepTimer(type: String, value: Int) {
+        val player = controller ?: run { reportError("Playback service is not connected"); return }
+        scope.launch {
+            try {
+                val result = player.sendCustomCommand(
+                    androidx.media3.session.SessionCommand(SLEEP_TIMER_ACTION, android.os.Bundle.EMPTY),
+                    android.os.Bundle().apply { putString("sleep_type", type); putInt("sleep_value", value) }
+                ).await()
+                if (result.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) reportError("Could not apply sleep timer")
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) { reportError(error.message ?: "Could not apply sleep timer") }
+        }
+    }
+    fun reportError(message: String) {
+        clientError = message
+        _snapshot.value = _snapshot.value.copy(errorMessage = message)
+    }
+    fun seekTo(positionMs: Long) { controller?.seekTo(positionMs) }
+    fun next() { controller?.seekToNextMediaItem() }
+    fun previous() { controller?.seekToPreviousMediaItem() }
+    fun setRepeatMode(mode: Int) {
+        persistence.edit().putInt("repeat", mode).apply()
+        controller?.repeatMode = mode
+    }
+    fun setShuffleEnabled(enabled: Boolean) {
+        persistence.edit().putBoolean("shuffle", enabled).apply()
+        controller?.shuffleModeEnabled = enabled
+    }
+    fun moveQueueItem(from: Int, to: Int) { controller?.moveMediaItem(from, to) }
+    fun removeQueueItem(index: Int) { controller?.removeMediaItem(index) }
+    fun removeQueueEntry(entryId: String) {
+        val player = controller ?: return
+        val index = (0 until player.mediaItemCount).firstOrNull {
+            player.getMediaItemAt(it).mediaMetadata.extras?.getString(QUEUE_ENTRY_ID) == entryId
+        } ?: return
+        player.removeMediaItem(index)
+    }
+    fun clearQueue() {
+        beginQueueRequest()
+        pendingPlay = false
+        controller?.clearMediaItems() ?: run { pendingQueue = PendingQueueRequest.Clear }
+        persistence.edit().remove("queue").remove("index").remove("position").apply()
+    }
+    fun clearPlayedQueueItems() {
+        controller?.let { player ->
+            if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex)
+        }
+    }
+    /** Inserts an item directly after the current item without interrupting playback. */
+    fun playNext(item: MediaItem) {
+        controller?.let { player ->
+            if (player.mediaItemCount == 0) {
+                player.setMediaItem(item.withQueueIdentity(fresh = true))
+                player.prepare()
+            } else {
+                player.addMediaItem((player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount), item.withQueueIdentity(fresh = true))
+            }
+        }
+    }
+    /** Appends an item to the active queue without changing the current track. */
+    fun addToQueue(item: MediaItem) {
+        controller?.let { player ->
+            if (player.mediaItemCount == 0) {
+                player.setMediaItem(item.withQueueIdentity(fresh = true))
+                player.prepare()
+            } else {
+                player.addMediaItem(item.withQueueIdentity(fresh = true))
+            }
+        }
+    }
+    fun skipToQueueItem(index: Int) { 
+        controller?.seekToDefaultPosition(index)
+        controller?.play()
+    }
+
+    fun playLibraryQueue(sourceType: String, selectedUri: String, shuffle: Boolean = false, quality: String = "all", query: String = "") {
+        beginQueueRequest()
+        controller?.let { sendLibraryQueue(it, sourceType, selectedUri, shuffle, quality = quality, query = query) }
+            ?: run {
+                pendingQueue = PendingQueueRequest.Library(sourceType, selectedUri, shuffle, quality, query)
+                pendingPlay = true
+            }
+    }
+
+    private fun sendLibraryQueue(player: MediaController, sourceType: String, selectedUri: String, shuffle: Boolean, startPlayback: Boolean = true, quality: String = "all", query: String = "") {
+        val requestId = queueRequestId
+        val result = player.sendCustomCommand(
+            androidx.media3.session.SessionCommand(LIBRARY_QUEUE_ACTION, android.os.Bundle.EMPTY),
+            android.os.Bundle().apply {
+                putString("source_type", sourceType)
+                putString("quality", quality)
+                putString("query", query)
+                putString("selected_uri", selectedUri)
+                putBoolean("shuffle", shuffle)
+                putBoolean("start_playback", startPlayback)
+            }
+        )
+        scope.launch {
+            try {
+                val response = result.await()
+                if (requestId == queueRequestId && response.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) {
+                    reportError("Không thể áp dụng danh sách phát. Hãy chọn lại bài hát.")
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (requestId == queueRequestId) reportError(error.message ?: "Không thể kết nối dịch vụ phát nhạc")
+            }
+        }
+    }
+
+    private fun applyQueueSafely(player: MediaController, items: List<MediaItem>, startIndex: Int) {
+        if (items.isEmpty()) return
+        val selected = startIndex.coerceIn(items.indices)
+        runCatching {
+            player.setMediaItems(items.map { it.withQueueIdentity(fresh = true) }, selected, 0L)
+            player.prepare()
+        }.recoverCatching {
+            // A vendor MediaSession or Binder may reject a multi-item transaction.
+            // Falling back to the selected song keeps the UI process alive.
+            player.setMediaItem(items[selected].withQueueIdentity(fresh = true))
+            player.prepare()
+        }
+    }
+
+    fun release() {
+        connectionJob.cancel()
+        queueSnapshotJob?.cancel()
+        queuePersistenceJob?.cancel()
+        progressJob?.cancel()
+        metadataJob?.cancel()
+        queueBuildJob?.cancel()
+        controller?.release()
+        controller = null
+        if (ownsScope) scope.cancel()
+    }
+
+    private fun publish(player: Player, includeQueue: Boolean = true) {
+        val currentItem = player.currentMediaItem
+        val currentUri = currentItem?.mediaId
+        if (currentUri != cachedTrackUri) {
+            metadataJob?.cancel()
+            cachedTrackUri = currentUri
+            cachedArtworkData = currentItem?.mediaMetadata?.artworkData
+            cachedCodec = null
+            cachedBitrate = null
+            cachedSampleRate = null
+            cachedBitDepth = null
+            cachedFileSize = null
+            cachedDurationMs = null
+            cachedSourceLabel = null
+            cachedSourceType = null
+            cachedTitle = null
+            cachedArtist = null
+            lastMetadataUri = null
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastOutputCheckAt >= 5_000L) {
+            lastOutputCheckAt = now
+            cachedOutputDevice = currentOutputDevice()
+        }
+        // Player events invalidate this cache on content/metadata changes. A current
+        // index change alone must not rebuild and Base64-serialize the entire queue.
+        val queueSignature = "${player.mediaItemCount}:${if (player.mediaItemCount > 0) player.getMediaItemAt(0).mediaId else ""}:${if (player.mediaItemCount > 0) player.getMediaItemAt(player.mediaItemCount - 1).mediaId else ""}"
+        val queueChanged = (includeQueue || player.mediaItemCount == 0) && queueSignature != cachedQueueSignature
+        val previouslyHadQueue = cachedQueueEntries.isNotEmpty()
+        if (queueChanged) {
+            cachedQueueSignature = queueSignature
+            cachedQueueEntries = (0 until player.mediaItemCount).map { index ->
+                val item = player.getMediaItemAt(index)
+                QueueEntry(index, item.mediaId, item.mediaMetadata.title?.toString(), item.mediaMetadata.artist?.toString(), item.mediaMetadata.extras?.getString(QUEUE_ENTRY_ID) ?: "$index:${item.mediaId}")
+            }
+            cachedEncodedQueue = ""
+            queuePersistenceJob?.cancel()
+            val entries = cachedQueueEntries
+            if (entries.isNotEmpty()) queuePersistenceJob = scope.launch {
+                val encoded = withContext(Dispatchers.Default) {
+                    entries.joinToString("|") { Base64.encodeToString(it.mediaId.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) }
+                }
+                if (entries === cachedQueueEntries) {
+                    cachedEncodedQueue = encoded
+                    persistence.edit().putString("queue", encoded)
+                        .putInt("index", player.currentMediaItemIndex).putLong("position", player.currentPosition)
+                        .putInt("repeat", player.repeatMode).putBoolean("shuffle", player.shuffleModeEnabled).apply()
+                }
+            }
+        }
+        
+        publishProgress(player)
+        
+        val newSnapshot = PlaybackSnapshot(
+            aac128Requested = NavidromeStreamingSettings.aac128Requested(currentUri),
+            isPlaying = player.isPlaying,
+            currentIndex = player.currentMediaItemIndex,
+            repeatMode = player.repeatMode,
+            shuffleEnabled = player.shuffleModeEnabled,
+            currentTitle = cachedTitle ?: player.currentMediaItem?.mediaMetadata?.title?.toString(),
+            currentArtist = cachedArtist ?: player.currentMediaItem?.mediaMetadata?.artist?.toString(),
+            queue = cachedQueueEntries,
+            artworkData = cachedArtworkData ?: currentItem?.mediaMetadata?.artworkData,
+            currentUri = currentUri,
+            codec = cachedCodec,
+            bitrate = cachedBitrate,
+            sampleRate = cachedSampleRate,
+            bitDepth = cachedBitDepth,
+            fileSize = cachedFileSize,
+            sourceLabel = cachedSourceLabel,
+            transportLabel = currentUri?.let { NavidromeStreamingSettings.transportLabel(cachedSourceType, it, player.playbackState == Player.STATE_BUFFERING) },
+            outputDevice = cachedOutputDevice,
+            isBuffering = player.playbackState == Player.STATE_BUFFERING,
+            errorMessage = player.playerError?.let { PlaybackPresentation.friendlyError(it.message, currentUri) } ?: clientError,
+        )
+        
+        if (_snapshot.value != newSnapshot) {
+            _snapshot.value = newSnapshot
+        }
+        
+        currentItem?.mediaId?.let { uri ->
+            if (lastMetadataUri != uri) {
+                lastMetadataUri = uri
+                observeMetadata(player, uri)
+            }
+        }
+        if (player.mediaItemCount == 0 && previouslyHadQueue) {
+            // A timeline can become empty through removal of its last item,
+            // not only through clearQueue(). Never restore those deleted entries.
+            persistence.edit().remove("queue").remove("index").remove("position").apply()
+        } else if (player.mediaItemCount > 0 && cachedEncodedQueue.isNotEmpty() && now - lastPersistenceAt >= 5_000L) {
+            lastPersistenceAt = now
+            persistence.edit()
+                .putString("queue", cachedEncodedQueue)
+                .putInt("index", player.currentMediaItemIndex)
+                .putLong("position", player.currentPosition)
+                .putInt("repeat", player.repeatMode)
+                .putBoolean("shuffle", player.shuffleModeEnabled)
+                .apply()
+        }
+    }
+
+    private fun observeMetadata(player: Player, uri: String) {
+        metadataJob?.cancel()
+        metadataJob = scope.launch {
+            try {
+                val database = MusicDatabaseProvider.get(appContext)
+                combine(database.trackDao().observeByUri(uri), database.artworkDao().observeForTrack(uri)) { track, art -> track to art }
+                    .distinctUntilChangedBy { (track, art) ->
+                        listOf(track?.sourceId, track?.title, track?.albumArtist, track?.artistName, track?.codec,
+                            track?.bitrate, track?.sampleRate, track?.bitDepth, track?.fileSize, track?.durationMs,
+                            art?.id, art?.updatedAt, art?.thumbnailPath, art?.filePath)
+                    }.collectLatest { (track, art) ->
+                        if (track == null) return@collectLatest
+                        val metadata = withContext(Dispatchers.IO) {
+                            TrackPresentation(
+                                uri = track.uri, title = track.title, artist = track.artistName ?: track.albumArtist,
+                                sourceType = database.musicSourceDao().findById(track.sourceId)?.type,
+                                codec = track.codec, bitrate = track.bitrate, sampleRate = track.sampleRate,
+                                bitDepth = track.bitDepth, fileSize = track.fileSize, durationMs = track.durationMs,
+                                artwork = hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.thumbnailBytes(art),
+                            )
+                        }
+                        if (cachedTrackUri != uri) return@collectLatest
+                        cachedArtworkData = metadata.artwork ?: player.currentMediaItem?.mediaMetadata?.artworkData
+                        cachedTitle = metadata.title
+                        cachedArtist = metadata.artist
+                        cachedCodec = metadata.codec
+                        cachedBitrate = metadata.bitrate
+                        cachedSampleRate = metadata.sampleRate
+                        cachedBitDepth = metadata.bitDepth
+                        cachedFileSize = metadata.fileSize
+                        cachedDurationMs = metadata.durationMs
+                        cachedSourceType = metadata.sourceType
+                        cachedSourceLabel = PlaybackPresentation.sourceLabel(metadata.sourceType, metadata.uri)
+                        _snapshot.value = _snapshot.value.copy(
+                            currentTitle = metadata.title, currentArtist = metadata.artist,
+                            codec = metadata.codec, bitrate = metadata.bitrate,
+                            sampleRate = metadata.sampleRate, bitDepth = metadata.bitDepth,
+                            fileSize = metadata.fileSize, sourceLabel = cachedSourceLabel,
+                            transportLabel = NavidromeStreamingSettings.transportLabel(metadata.sourceType, uri, player.playbackState == Player.STATE_BUFFERING),
+                            artworkData = cachedArtworkData,
+                        )
+                        val item = player.currentMediaItem
+                        if (item != null && (item.mediaMetadata.title?.toString() != metadata.title || item.mediaMetadata.artist?.toString() != metadata.artist)) {
+                            // Same URI/identity: update metadata without rebuilding the queue.
+                            controller?.sendCustomCommand(
+                                androidx.media3.session.SessionCommand("hires.vthiresaudio.action.UPDATE_METADATA", android.os.Bundle.EMPTY),
+                                android.os.Bundle().apply { putString("uri", uri); putString("title", metadata.title); putString("artist", metadata.artist) },
+                            )
+                        }
+                    }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (cachedTrackUri == uri) lastMetadataUri = null
+                DiagnosticLog.record(appContext, "track-metadata", error)
+            }
+        }
+    }
+
+    private fun publishProgress(player: Player) {
+        _progress.value = PlaybackProgress(
+            positionMs = player.currentPosition,
+            durationMs = player.duration.takeIf { it > 0 } ?: cachedDurationMs?.coerceAtLeast(0) ?: 0L,
+        )
+    }
+
+    private suspend fun restoreQueue(player: MediaController) {
+        if (restoreAttempted) return
+        restoreAttempted = true
+        if (pendingQueue != null || player.mediaItemCount > 0) return
+        withContext(Dispatchers.IO) { hires.vppdangngoan.vthiresaudio.source.navidrome.upgradeCurrentNavidromeSource(appContext) }
+        val encoded = persistence.getString("queue", null) ?: return
+        val database = MusicDatabaseProvider.get(appContext)
+        val storedIds = encoded.split('|').mapNotNull { value -> runCatching {
+            String(Base64.decode(value, Base64.NO_WRAP))
+        }.getOrNull() }
+        val restored = withContext(Dispatchers.IO) {
+            val tracks = loadQueueTracks(storedIds) { ids -> database.trackDao().findByUris(ids) }
+            tracks.mapNotNull { track -> runCatching {
+                val id = track.uri
+                track to MediaItem.Builder()
+                    .setMediaId(id)
+                    .setUri(resolvePlaybackUri(appContext, id))
+                    .setMediaMetadata(
+                        androidx.media3.common.MediaMetadata.Builder()
+                            .setTitle(track.title)
+                            .setArtist(track.artistName ?: track.albumArtist)
+                            .build(),
+                    )
+                    .build()
+            }.getOrNull() }
+        }
+        // A user selection or clear made while the database was loading wins.
+        if (pendingQueue != null) return
+        if (restored.size != storedIds.size) {
+            persistence.edit()
+                .putString(
+                    "queue",
+                    restored.joinToString("|") { (track, _) ->
+                        Base64.encodeToString(track.uri.toByteArray(), Base64.NO_WRAP)
+                    },
+                )
+                .apply()
+        }
+        if (restored.isNotEmpty() && player.mediaItemCount == 0) {
+            val restoredUris = restored.mapTo(HashSet()) { (track, _) -> track.uri }
+            val restoredIndex = restoredQueueIndex(storedIds, persistence.getInt("index", 0), restoredUris, restored.size)
+            val duration = restored[restoredIndex].first.durationMs ?: Long.MAX_VALUE
+            val position = persistence.getLong("position", 0L).coerceIn(0L, duration)
+            player.setMediaItems(restored.map { it.second.withQueueIdentity() }, restoredIndex, position)
+            player.repeatMode = persistence.getInt("repeat", Player.REPEAT_MODE_OFF).coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
+            player.shuffleModeEnabled = persistence.getBoolean("shuffle", false)
+            player.prepare()
+        } else if (restored.isEmpty() && storedIds.isNotEmpty()) {
+            persistence.edit().remove("queue").remove("index").remove("position").apply()
+        }
+    }
+
+    private companion object {
+        const val LIBRARY_QUEUE_ACTION = "hires.vthiresaudio.action.PLAY_LIBRARY_QUEUE"
+        const val SLEEP_TIMER_ACTION = "hires.vthiresaudio.action.SLEEP_TIMER"
+        const val CANCEL_PENDING_QUEUE_ACTION = "hires.vthiresaudio.action.CANCEL_PENDING_QUEUE"
+    }
+
+    private fun currentOutputDevice(): String? {
+        val audioManager = appContext.getSystemService(AudioManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            audioManager.activePlaybackConfigurations.firstOrNull()?.audioDeviceInfo?.let { return formatOutputDevice(it) }
+        }
+        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter { it.type != android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            .minByOrNull { when (it.type) {
+                android.media.AudioDeviceInfo.TYPE_USB_DEVICE, android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> 0
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> 1
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET -> 2
+                android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 3
+                else -> 4
+            } }
+            ?.let(::formatOutputDevice)
+    }
+
+    private fun formatOutputDevice(device: android.media.AudioDeviceInfo): String {
+        val name = device.productName?.toString()?.trim().orEmpty().ifBlank { "Không rõ thiết bị" }
+        return PlaybackPresentation.outputDeviceLabel(device.type, name)
+    }
+}
+
+private suspend fun connectWithRetry(context: android.content.Context, token: SessionToken): MediaController {
+    return retryPlaybackConnection(discard = { it: MediaController -> it.release() }) {
+        val future = MediaController.Builder(context, token).buildAsync()
+        var acquired = false
+        try { future.await().also { acquired = true } }
+        finally { if (!acquired) MediaController.releaseFuture(future) }
+    }
+}

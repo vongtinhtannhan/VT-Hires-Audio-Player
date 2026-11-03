@@ -1,0 +1,45 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Build output in every module
+build/
+.kotlin/
+
+# Local tools and IDE state
+/.idea/
+/.vs/
+/.tmp-media3-source/
+
+# Signing material must never be committed
+*.jks
+*.keystore
+
+# Snapshots and scratch output kept outside version control
+/analysis/
+/audit-*/
+/feature-*/
+/fixes-*/
+/performance/
+/performance-*/
+/repair-*/
+/samsung-validation-*/
+/ui-redesign-*/
+/*.apk
+/*.log
+/*.png
+/*.py
+/*.txt
+/*.xml

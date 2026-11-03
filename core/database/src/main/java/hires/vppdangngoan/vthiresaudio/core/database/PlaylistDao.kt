@@ -1,0 +1,78 @@
+package hires.vppdangngoan.vthiresaudio.core.database
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PlaylistDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(playlist: PlaylistEntity): Long
+
+    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")
+    fun observeAll(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")
+    suspend fun getAll(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
+    suspend fun getPage(limit: Int, offset: Int): List<PlaylistEntity>
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun delete(playlistId: Long)
+
+    @Query("UPDATE playlists SET name = :name, updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun rename(playlistId: Long, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addTrack(track: PlaylistTrackEntity)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun removeTrack(playlistId: Long, trackId: Long)
+
+    @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playlist_tracks ON tracks.id = playlist_tracks.trackId WHERE playlist_tracks.playlistId = :playlistId ORDER BY playlist_tracks.position")
+    fun observeTracks(playlistId: Long): Flow<List<TrackEntity>>
+
+    @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playlist_tracks ON tracks.id = playlist_tracks.trackId WHERE playlist_tracks.playlistId = :playlistId ORDER BY playlist_tracks.position LIMIT :limit OFFSET :offset")
+    suspend fun getTracksPage(playlistId: Long, limit: Int, offset: Int): List<TrackEntity>
+
+    @Query("SELECT tracks.uri FROM tracks INNER JOIN playlist_tracks ON tracks.id = playlist_tracks.trackId WHERE playlist_tracks.playlistId = :playlistId ORDER BY playlist_tracks.position")
+    suspend fun getTrackUris(playlistId: Long): List<String>
+
+    @Query("SELECT * FROM library_tracks AS tracks ORDER BY title COLLATE NOCASE")
+    fun observeAllTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun nextPosition(playlistId: Long): Int
+
+    @Transaction
+    suspend fun appendTrack(playlistId: Long, trackId: Long) {
+        addTrack(PlaylistTrackEntity(playlistId, trackId, nextPosition(playlistId)))
+    }
+
+    @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position")
+    suspend fun trackIds(playlistId: Long): List<Long>
+
+    @Query("SELECT playlist_tracks.trackId FROM playlist_tracks INNER JOIN library_tracks ON library_tracks.id = playlist_tracks.trackId WHERE playlistId = :playlistId ORDER BY position")
+    suspend fun visibleTrackIds(playlistId: Long): List<Long>
+
+    @Query("UPDATE playlist_tracks SET position = :position WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun setPosition(playlistId: Long, trackId: Long, position: Int)
+
+    @Transaction
+    suspend fun moveTrack(playlistId: Long, fromIndex: Int, toIndex: Int) {
+        val allIds = trackIds(playlistId)
+        val ids = visibleTrackIds(playlistId).toMutableList()
+        if (fromIndex !in ids.indices || toIndex !in ids.indices || fromIndex == toIndex) return
+        ids.add(toIndex, ids.removeAt(fromIndex))
+        val visible = ids.toHashSet()
+        var next = 0
+        // Hidden members keep their slots and membership when visible songs move.
+        allIds.forEachIndexed { index, trackId ->
+            setPosition(playlistId, if (trackId in visible) ids[next++] else trackId, index)
+        }
+    }
+}

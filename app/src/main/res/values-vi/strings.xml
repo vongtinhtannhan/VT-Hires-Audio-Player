@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">VT Hires Audio Player</string>
+    <string name="now_playing">Đang phát</string>
+    <string name="lyrics">Lời bài hát</string>
+    <string name="settings">Cài đặt</string>
+    <string name="language">Ngôn ngữ</string>
+    <string name="english">Tiếng Anh</string>
+    <string name="vietnamese">Tiếng Việt</string>
+    <string name="dark_mode">Chế độ tối</string>
+    <string name="home">Trang chủ</string>
+    <string name="library">Thư viện</string>
+    <string name="unknown_artist">Nghệ sĩ không xác định</string>
+    <string name="unknown_album">Album không xác định</string>
+</resources>
