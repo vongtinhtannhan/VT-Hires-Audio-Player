@@ -55,6 +55,21 @@ class BackupRestoreTest {
         } finally { db.close() }
     }
 
+    @Test fun songsMissingFromThisDeviceAreSkippedAndCounted() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), MusicDatabase::class.java).build()
+        try {
+            val trackId = db.trackDao().upsert(TrackEntity(sourceId = 1, uri = "song", title = "Song"))
+            val json = document().put("favorites", JSONArray().put("song").put("gone"))
+                .put("history", JSONArray().put(JSONObject().put("uri", "gone").put("playedAt", 1).put("positionMs", 0).put("completed", false)))
+                .put("playlists", JSONArray().put(JSONObject().put("name", "Road").put("tracks", JSONArray().put("gone").put("song"))))
+            val result = UserDataBackup.restoreDatabase(db, BackupDocument.parse(json.toString()))
+            assertEquals(1, result.favorites)
+            assertEquals(0, result.history)
+            assertEquals(1, result.missingTracks)
+            assertEquals(listOf(trackId), db.playlistDao().trackIds(db.playlistDao().getAll().single().id))
+        } finally { db.close() }
+    }
+
     @Test fun databaseFailureRollsBackAllEarlierDeletesAndInserts() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), MusicDatabase::class.java).build()
         try {

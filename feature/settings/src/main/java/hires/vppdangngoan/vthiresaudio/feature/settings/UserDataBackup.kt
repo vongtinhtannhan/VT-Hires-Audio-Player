@@ -85,40 +85,43 @@ object UserDataBackup {
         val allUris = (backup.favorites + backup.lyrics.map { it.uri } + backup.translations.map { it.uri } +
             backup.history.map { it.uri } + backup.playlists.flatMap { it.tracks }).distinct()
         val byUri = allUris.chunked(500).flatMap { tracks.findIncludingExcluded(it) }.groupBy { it.uri }
-        val unresolved = allUris.count { byUri[it]?.size != 1 }
-        require(unresolved == 0) { "Cannot restore: $unresolved songs are missing or ambiguous. Scan the original sources before restoring; existing data has been preserved." }
+        val resolved = byUri.filterValues { it.size == 1 }.mapValues { it.value.single() }
+        // No match at all means the library has not been scanned: replacing would only erase data.
+        require(allUris.isEmpty() || resolved.isNotEmpty()) { "Cannot restore: none of the backup's songs are in the library. Scan the music sources before restoring; existing data has been preserved." }
         val sourceIds = db.musicSourceDao().getAll().groupBy { it.rootUri }
-        require(backup.exclusions.all { sourceIds[it.sourceRoot]?.size == 1 }) { "Cannot restore exclusions: source is missing or ambiguous" }
-        val resolved = byUri.mapValues { it.value.single() }
-        var favorites = 0; var playlists = 0; var history = 0; var lyrics = 0; var translations = 0; var missing = 0
+        val exclusions = backup.exclusions.filter { sourceIds[it.sourceRoot]?.size == 1 }
+        val missing = allUris.count { it !in resolved }
+        var favorites = 0; var playlists = 0; var history = 0; var lyrics = 0; var translations = 0
         maintenance.clearFavorites(); maintenance.clearHistory(); maintenance.clearPlaylistTracks()
         maintenance.clearPlaylists(); maintenance.clearTranslations(); maintenance.unlinkLyrics(); maintenance.clearLyrics()
-        backup.favorites.map { requireNotNull(resolved[it]).id }.chunked(500).forEach { maintenance.favoriteBatch(it, System.currentTimeMillis()) }
-        favorites = backup.favorites.size
+        val favoriteIds = backup.favorites.mapNotNull { resolved[it]?.id }
+        favoriteIds.chunked(500).forEach { maintenance.favoriteBatch(it, System.currentTimeMillis()) }
+        favorites = favoriteIds.size
         backup.lyrics.forEach { item ->
             resolved[item.uri]?.let { track ->
                 val id = db.lyricsDao().upsert(LyricsEntity(uri = track.uri, content = item.content, updatedAt = System.currentTimeMillis()))
                 tracks.setLyricsId(track.id, id); lyrics++
-            } ?: missing++
+            }
         }
         backup.translations.forEach { item ->
             resolved[item.uri]?.let { track ->
                 db.lyricsTranslationDao().upsert(LyricsTranslationEntity(track.id, item.language, item.content, System.currentTimeMillis())); translations++
-            } ?: missing++
+            }
         }
-        backup.history.chunked(500).forEach { batch ->
-            maintenance.insertHistoryBatch(batch.map { item -> PlaybackHistoryEntity(trackId = requireNotNull(resolved[item.uri]).id,
-                playedAt = item.playedAt, positionMs = item.positionMs, completed = item.completed, outputDevice = item.output) })
-            history += batch.size
-        }
+        backup.history.mapNotNull { item -> resolved[item.uri]?.let { track -> PlaybackHistoryEntity(trackId = track.id,
+            playedAt = item.playedAt, positionMs = item.positionMs, completed = item.completed, outputDevice = item.output) } }
+            .chunked(500).forEach { batch ->
+                maintenance.insertHistoryBatch(batch)
+                history += batch.size
+            }
         backup.playlists.forEach { item ->
             val id = db.playlistDao().insert(PlaylistEntity(name = item.name, createdAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis()))
-            item.tracks.mapIndexed { index, uri -> PlaylistTrackEntity(id, requireNotNull(resolved[uri]).id, index) }
+            item.tracks.mapNotNull { resolved[it]?.id }.mapIndexed { index, trackId -> PlaylistTrackEntity(id, trackId, index) }
                 .chunked(500).forEach { maintenance.insertPlaylistBatch(it) }
             playlists++
         }
         if (backup.exclusionsPresent) db.libraryExclusionDao().clearRules()
-        backup.exclusions.forEach { rule -> db.libraryExclusionDao().save(LibraryExclusionEntity(
+        exclusions.forEach { rule -> db.libraryExclusionDao().save(LibraryExclusionEntity(
             sourceIds.getValue(rule.sourceRoot).single().id, rule.kind, rule.key, rule.label)) }
         db.libraryExclusionDao().refreshVisibility()
         RestoreSummary(favorites, playlists, history, lyrics, translations, missing)

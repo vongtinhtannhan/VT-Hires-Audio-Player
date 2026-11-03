@@ -54,7 +54,8 @@ class ArtworkRepairWorker(context: Context, params: WorkerParameters) : Coroutin
         applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt("repaired", repaired).putInt("unavailable", unavailable).putInt("failed", failed)
             .apply()
-        if (failed > 0) return@withContext if (runAttemptCount < 2) Result.retry() else Result.failure()
+        // A file that stays unreadable must not restart this library-wide pass on every launch.
+        if (failed > 0 && runAttemptCount < 2) return@withContext Result.retry()
         applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("version", VERSION).apply()
         Result.success(workDataOf("repaired" to repaired, "unavailable" to unavailable))
     }

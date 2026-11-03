@@ -7,7 +7,7 @@ import java.text.Normalizer
 
 /** Display text only. Never apply this to resource paths or URIs. */
 object MetadataText {
-    const val VERSION = 1
+    const val VERSION = 2
     private val suspicious = Regex("[ÃÂÄÆá][\\u0080-\\u00BF]|[ÃÂÄÆ][^\\p{ASCII}]")
     fun nfc(value: String): String = Normalizer.normalize(value.removePrefix("\uFEFF"), Normalizer.Form.NFC)
 

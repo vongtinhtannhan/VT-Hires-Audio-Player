@@ -11,4 +11,8 @@
     <exclude domain="file" path="webdav-playback/"/>
     <exclude domain="file" path="smart-cache/"/>
     <exclude domain="database" path="music.db"/>
+    <exclude domain="database" path="music.db-wal"/>
+    <exclude domain="database" path="music.db-shm"/>
+    <exclude domain="file" path="navidrome-cache/"/>
+    <exclude domain="file" path="artwork/"/>
 </full-backup-content>

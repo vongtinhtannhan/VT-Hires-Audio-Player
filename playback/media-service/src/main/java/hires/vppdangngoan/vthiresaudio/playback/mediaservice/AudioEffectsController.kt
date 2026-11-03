@@ -10,14 +10,13 @@ class AudioEffectsController {
         release()
         if (!enabled || audioSessionId == 0) return
         runCatching {
-            Equalizer(0, audioSessionId).also { effect ->
-                effect.enabled = true
-                levels.forEachIndexed { index, level ->
-                    if (index < effect.numberOfBands) effect.setBandLevel(index.toShort(), level)
-                }
-                equalizer = effect
+            // Owned before configuring, so a rejected band level cannot leak the native effect.
+            val effect = Equalizer(0, audioSessionId).also { equalizer = it }
+            levels.forEachIndexed { index, level ->
+                if (index < effect.numberOfBands) effect.setBandLevel(index.toShort(), level)
             }
-        }
+            effect.enabled = true
+        }.onFailure { release() }
     }
 
     fun setEnabled(enabled: Boolean) { runCatching { equalizer?.enabled = enabled } }

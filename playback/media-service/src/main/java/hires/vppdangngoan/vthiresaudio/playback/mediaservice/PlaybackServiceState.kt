@@ -66,9 +66,8 @@ internal class QueueRequestGate {
     fun invalidate() { generation++; seeded = false; autoplay = false }
     fun markSeeded(token: Long) { if (isCurrent(token)) seeded = true }
     fun shouldInvalidateForCommand(command: Int): Boolean {
-        return command == androidx.media3.common.Player.COMMAND_CHANGE_MEDIA_ITEMS ||
-            command == androidx.media3.common.Player.COMMAND_SET_MEDIA_ITEM ||
-            command == androidx.media3.common.Player.COMMAND_STOP ||
+        // Adding or removing items keeps the queue being built. Replacing it goes through onSetMediaItems.
+        return command == androidx.media3.common.Player.COMMAND_STOP ||
             (!seeded && command in androidx.media3.common.Player.COMMAND_SEEK_TO_DEFAULT_POSITION..androidx.media3.common.Player.COMMAND_SEEK_FORWARD)
     }
     fun suppressAutoplay() { autoplay = false }

@@ -26,6 +26,8 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
 
     private suspend fun runWork(): Result {
         val mode = inputData.getString(KEY_MODE) ?: return Result.failure()
+        hires.vppdangngoan.vthiresaudio.core.common.promoteToForeground(this, if (mode == MODE_DOWNLOAD) 2406 else 2407,
+            if (mode == MODE_DOWNLOAD) "Đang tải lời bài hát" else "Đang dịch lời bài hát")
         return runCatching {
             when (mode) {
                 MODE_DOWNLOAD -> downloadMissingLyrics()

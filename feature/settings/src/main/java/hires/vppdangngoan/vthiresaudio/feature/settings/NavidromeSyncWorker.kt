@@ -20,6 +20,7 @@ class NavidromeSyncWorker(context: Context, params: WorkerParameters) : Coroutin
         if (server.isBlank() || username.isBlank() || password.isBlank()) {
             return Result.failure(workDataOf(KEY_ERROR to "Thiếu thông tin đăng nhập. Mở lại Cài đặt Navidrome và lưu lại."))
         }
+        hires.vppdangngoan.vthiresaudio.core.common.promoteToForeground(this, 2402, "Đang đồng bộ Navidrome")
         return try {
             val imported = NavidromeSyncRepository(MusicDatabaseProvider.get(applicationContext), applicationContext).sync(server, username, password, { TaskControl.isPaused(applicationContext, TaskControl.NAVIDROME) }) { progress ->
                 setProgress(workDataOf(

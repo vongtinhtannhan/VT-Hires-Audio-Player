@@ -10,7 +10,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
-import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import java.nio.ByteBuffer
 
 /**
@@ -281,7 +280,6 @@ class UsbExclusiveRenderersFactory(
     context: Context,
     private val enabled: () -> Boolean,
     private val onStatus: (String) -> Unit,
-    private val silenceSkippingEnabled: () -> Boolean = { false },
     private val hiFiEnabled: () -> Boolean = enabled,
     private val strict: () -> Boolean = { false },
     private val onPcmState: (UsbPcmState) -> Unit = {},
@@ -335,7 +333,6 @@ class UsbExclusiveRenderersFactory(
                 }, android.os.Handler(android.os.Looper.getMainLooper()))
                 track
             }
-        if (silenceSkippingEnabled() && !hiFiEnabled()) fallbackBuilder.setAudioProcessors(arrayOf(SilenceSkippingAudioProcessor()))
         val fallback = fallbackBuilder.build()
         val beta = ExclusivePcmAudioSink(context, fallback, enabled, onStatus)
         return BitPerfectAudioSink(context, beta, strict, { sourceFormat }, onPcmState, hiFiEnabled, { codecSourceFormat })

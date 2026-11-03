@@ -20,7 +20,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:appCategory="audio"
-        android:usesCleartextTraffic="false"
+        android:usesCleartextTraffic="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.VTHiresAudioPlayer">
         <!-- Lists the app as a media source in Android Auto. -->
@@ -54,6 +54,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.VTHiresAudioPlayer"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

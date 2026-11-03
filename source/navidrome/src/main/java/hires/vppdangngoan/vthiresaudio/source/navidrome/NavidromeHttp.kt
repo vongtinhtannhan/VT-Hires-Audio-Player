@@ -10,4 +10,7 @@ object NavidromeHttp {
         .callTimeout(35, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    /** callTimeout also covers the response body, so a long download must not inherit it. */
+    val downloadClient: OkHttpClient = client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build()
 }

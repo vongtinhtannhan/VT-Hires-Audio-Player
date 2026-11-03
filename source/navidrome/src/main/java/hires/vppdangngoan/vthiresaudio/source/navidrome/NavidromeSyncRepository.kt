@@ -65,6 +65,9 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
         remoteAlbums += albumPage
         offset += albumPage.size
         } while (received == pageSize)
+        check(!hires.vppdangngoan.vthiresaudio.core.database.isSuspiciousEmptyScan(remoteAlbums.size, database.musicSourceDao().countTracks(sourceId))) {
+            "Máy chủ không trả về album nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý."
+        }
         val parallelism = if (context.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE).getString("scan_performance", "slow") == "turbo") 4 else 1
         val albumLimiter = Semaphore(parallelism)
         coroutineScope {

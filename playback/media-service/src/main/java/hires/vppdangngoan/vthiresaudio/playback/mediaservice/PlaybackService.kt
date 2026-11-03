@@ -57,6 +57,7 @@ class PlaybackService : MediaLibraryService() {
     private var historyToken = 0L
     private var historyPosition = 0L
     private var historyDuration = 0L
+    private var lastHistoryWriteAt = 0L
     private var destroyed = false
     private var recoveryUri: String? = null
     private var recoveryAttempted = false
@@ -77,13 +78,16 @@ class PlaybackService : MediaLibraryService() {
             player.pause()
         }
     }
+    private val knownAudioDeviceIds = HashSet<Int>()
     private val usbAudioCallback = object : android.media.AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>) {
             applyUsbAudioPolicy()
-            addedDevices.firstOrNull { isExternalAudio(it) }?.let { eventNotifier.show("audio-added", "Thiết bị âm thanh đã kết nối", it.productName.toString()) }
+            // Registering replays every connected device; only a new one is worth announcing.
+            addedDevices.filter { knownAudioDeviceIds.add(it.id) }.firstOrNull { isExternalAudio(it) }?.let { eventNotifier.show("audio-added", "Thiết bị âm thanh đã kết nối", it.productName.toString()) }
         }
         override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>) {
             applyUsbAudioPolicy()
+            removedDevices.forEach { knownAudioDeviceIds.remove(it.id) }
             removedDevices.firstOrNull { isExternalAudio(it) }?.let { eventNotifier.show("audio-removed", "Thiết bị âm thanh bị ngắt", it.productName.toString()) }
         }
     }
@@ -91,14 +95,13 @@ class PlaybackService : MediaLibraryService() {
         override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
             if (intent.action == android.content.Intent.ACTION_SCREEN_OFF && ::player.isInitialized && player.isPlaying) {
                 DiagnosticLog.record(applicationContext, "screen-off", "playback continues")
-                eventNotifier.show("screen-off", "Đã khóa màn hình", "Playback vẫn tiếp tục chạy nền.", 60_000L)
             }
         }
     }
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var lastNetworkTransport: String? = null
     private val playerPreferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == UsbAudioPolicy.KEY_HIFI || key == "equalizer_enabled" || key == "equalizer_preset") applyUsbAudioPolicy()
+        if (key == UsbAudioPolicy.KEY_HIFI || key == "equalizer_enabled" || key == "equalizer_preset" || key == KEY_SKIP_SILENCE) applyUsbAudioPolicy()
         if (key == UsbAudioPolicy.KEY_HIFI || key == UsbAudioPolicy.KEY_STRICT || key == UsbAudioPolicy.KEY_AAUDIO_QUEUE_BETA ||
             (key == NavidromeStreamingSettings.KEY_DATA_SAVER && ::player.isInitialized && player.currentMediaItem?.mediaId?.startsWith("navidrome://") == true)) {
             progressHandler.post {
@@ -119,17 +122,19 @@ class PlaybackService : MediaLibraryService() {
     private val progressHandler = Handler(Looper.getMainLooper())
     private val progressTicker = object : Runnable {
         override fun run() {
-            if (::player.isInitialized && player.playWhenReady && !player.isPlaying && player.playbackState == Player.STATE_READY) {
-                // Recover an unsolicited pause while keeping an intentional user pause untouched.
-                android.util.Log.w("VTPlayback", "Recovering unexpected pause at ${player.currentPosition}ms")
-                player.play()
-            }
             if (::player.isInitialized && player.isPlaying) {
                 refreshUsbRouteWhilePlaying()
+                savePlaybackPosition()
                 val uri = player.currentMediaItem?.mediaId
                 historyPosition = player.currentPosition.coerceAtLeast(0L)
                 historyDuration = player.duration.coerceAtLeast(0L)
-                historyWriter.progress(historyToken, historyPosition)
+                // Every write re-runs each Flow observing playback_history. Pauses, seeks and
+                // transitions write on their own, so this only bounds the loss after a crash.
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastHistoryWriteAt >= HISTORY_WRITE_INTERVAL_MS) {
+                    lastHistoryWriteAt = now
+                    historyWriter.progress(historyToken, historyPosition)
+                }
                 if (uri != null && listeningRule.shouldRecord(uri, historyPosition, historyDuration)) {
                     historyWriter.begin(historyToken, uri, System.currentTimeMillis(), historyPosition,
                         currentOutputName(getSystemService(AudioManager::class.java)))
@@ -196,7 +201,6 @@ class PlaybackService : MediaLibraryService() {
                     UsbAudioPolicy.publishAaudioCallbackRoute(applicationContext, status)
                     DiagnosticLog.record(applicationContext, "aaudio-callback-beta", status)
                 },
-                silenceSkippingEnabled = { prefs.getBoolean("silence_skipping_enabled", false) },
                 hiFiEnabled = { prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false) },
                 strict = { prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false) && prefs.getBoolean(UsbAudioPolicy.KEY_STRICT, false) },
                 onPcmState = { state ->
@@ -226,6 +230,7 @@ class PlaybackService : MediaLibraryService() {
         prefs.registerOnSharedPreferenceChangeListener(playerPreferenceListener)
         player.repeatMode = prefs.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF)
         player.shuffleModeEnabled = prefs.getBoolean("shuffle_mode", false)
+        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_ALL).mapTo(knownAudioDeviceIds) { it.id }
         getSystemService(AudioManager::class.java).registerAudioDeviceCallback(usbAudioCallback, Handler(Looper.getMainLooper()))
         registerReceiver(screenReceiver, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
         registerNetworkCallback()
@@ -313,6 +318,8 @@ class PlaybackService : MediaLibraryService() {
                     eventNotifier.show("rapid-transition", "Đang chuyển bài liên tục", "Đã chuyển sang ${mediaItem?.mediaMetadata?.title ?: "bài tiếp theo"}; playback vẫn giữ hàng đợi.", 5_000L)
                 }
                 lastTransitionAt = now
+                player.setWakeMode(PlaybackPresentation.wakeMode(mediaItem?.mediaId))
+                savePlaybackPosition()
                 DiagnosticLog.record(applicationContext, "media-transition", "reason=$reason id=${mediaItem?.mediaId} pos=${player.currentPosition}")
                 val completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
@@ -354,6 +361,7 @@ class PlaybackService : MediaLibraryService() {
                 // position rather than letting a delayed database write read the next track.
                 historyPosition = oldPosition.positionMs.coerceAtLeast(0L)
                 historyWriter.progress(historyToken, historyPosition)
+                savePlaybackPosition()
                 DiagnosticLog.record(
                     applicationContext,
                     "position-discontinuity",
@@ -366,6 +374,7 @@ class PlaybackService : MediaLibraryService() {
                 if (!playWhenReady) {
                     recoveryGeneration++
                     snapshotHistoryPosition()
+                    savePlaybackPosition()
                     historyWriter.progress(historyToken, historyPosition)
                     if (::libraryCallback.isInitialized) libraryCallback.suppressAutoplay()
                 }
@@ -427,9 +436,10 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         })
+        // Not a NavController deep link: with NEW_TASK that restarts the whole task on every tap.
         val sessionIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            action = Intent.ACTION_VIEW
-            data = android.net.Uri.parse("vthires://now-playing")
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(PlaybackPresentation.EXTRA_OPEN_NOW_PLAYING, true)
         }?.let { PendingIntent.getActivity(this, 1001, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE) }
         libraryCallback = AutoLibraryCallback(applicationContext, this)
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
@@ -452,6 +462,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         destroyed = true
+        if (::player.isInitialized) savePlaybackPosition()
         floatingLyrics?.close()
         floatingLyrics = null
         snapshotHistoryPosition()
@@ -506,6 +517,11 @@ class PlaybackService : MediaLibraryService() {
         android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
     )
 
+    private fun savePlaybackPosition() {
+        val uri = player.currentMediaItem?.mediaId ?: return
+        PlaybackPositionStore.save(applicationContext, SavedPosition(uri, player.currentMediaItemIndex, player.currentPosition.coerceAtLeast(0L)))
+    }
+
     private fun snapshotHistoryPosition() {
         if (!::player.isInitialized) return
         historyPosition = player.currentPosition.coerceAtLeast(0L)
@@ -545,10 +561,8 @@ class PlaybackService : MediaLibraryService() {
     private fun applyUsbAudioPolicy() {
         if (!::player.isInitialized) return
         val status = UsbAudioPolicy.status(this)
-        if (status.enabled) {
-            player.playbackParameters = androidx.media3.common.PlaybackParameters.DEFAULT
-            player.skipSilenceEnabled = false
-        }
+        if (status.enabled) player.playbackParameters = androidx.media3.common.PlaybackParameters.DEFAULT
+        player.skipSilenceEnabled = !status.enabled && getSharedPreferences(UsbAudioPolicy.PREFS, MODE_PRIVATE).getBoolean(KEY_SKIP_SILENCE, false)
         if (status.enabled && !status.connected && getSharedPreferences(UsbAudioPolicy.PREFS, MODE_PRIVATE).getBoolean(UsbAudioPolicy.KEY_STRICT, false)) {
             player.pause()
             player.stop()
@@ -701,7 +715,6 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> {
-            invalidateQueue()
             return executor.submit<List<MediaItem>> {
                 runBlocking {
                     // Voice requests ("play X on VT Hires") arrive with an empty media ID
@@ -711,6 +724,8 @@ class PlaybackService : MediaLibraryService() {
                         if (item.mediaId.isNotEmpty() || query == null) listOf(item)
                         else voiceSearch(query, item.requestMetadata.extras).map { MediaItem.Builder().setMediaId(it.uri).build() }
                     }
+                    // Resolving to nothing would replace the queue with an empty one.
+                    require(requestedItems.isNotEmpty() || mediaItems.isEmpty()) { "No library match for the voice request" }
                     val canonicalItems = requestedItems.map { item ->
                         if (item.mediaId.startsWith("navidrome://")) {
                             val id = hires.vppdangngoan.vthiresaudio.source.navidrome.canonicalNavidromeUri(context, item.mediaId)
@@ -722,6 +737,17 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             }
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            invalidateQueue()
+            return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
         }
 
         private suspend fun voiceSearch(query: String, extras: Bundle?): List<hires.vppdangngoan.vthiresaudio.core.database.TrackEntity> {
@@ -757,8 +783,9 @@ class PlaybackService : MediaLibraryService() {
                 val trackDao = MusicDatabaseProvider.get(context).trackDao()
                 val tracks = runBlocking { loadQueueTracks(storedIds) { ids -> trackDao.findByUris(ids) } }
                 if (tracks.isEmpty()) throw UnsupportedOperationException("No saved queue to resume")
-                val index = restoredQueueIndex(storedIds, prefs.getInt("index", 0), tracks.mapTo(HashSet()) { it.uri }, tracks.size)
-                val position = prefs.getLong("position", 0L).coerceIn(0L, tracks[index].durationMs ?: Long.MAX_VALUE)
+                val (savedIndex, savedPosition) = resolveSavedPosition(storedIds, PlaybackPositionStore.read(context), prefs.getInt("index", 0), prefs.getLong("position", 0L))
+                val index = restoredQueueIndex(storedIds, savedIndex, tracks.mapTo(HashSet()) { it.uri }, tracks.size)
+                val position = savedPosition.coerceIn(0L, tracks[index].durationMs ?: Long.MAX_VALUE)
                 MediaSession.MediaItemsWithStartPosition(tracks.map { trackItem(it, controller.packageName) }, index, position)
             }
         }
@@ -775,6 +802,7 @@ class PlaybackService : MediaLibraryService() {
                     add(SessionCommand(LIBRARY_QUEUE_ACTION, Bundle()))
                     add(SessionCommand(CANCEL_PENDING_QUEUE_ACTION, Bundle()))
                     add(SessionCommand(UPDATE_METADATA_ACTION, Bundle()))
+                    add(SessionCommand(VOICE_SEARCH_ACTION, Bundle()))
                 }
             }.build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -826,6 +854,33 @@ class PlaybackService : MediaLibraryService() {
                 else { service.recoveryGeneration++; invalidateQueue() }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
+            if (customCommand.customAction == VOICE_SEARCH_ACTION) {
+                val result = SettableFuture.create<SessionResult>()
+                executor.execute {
+                    try {
+                        val tracks = runBlocking { voiceSearch(args.getString("query").orEmpty(), args.getBundle("extras")) }
+                        if (tracks.isEmpty()) {
+                            result.set(SessionResult(SessionError.ERROR_BAD_VALUE))
+                            return@execute
+                        }
+                        val items = tracks.map { trackItem(it) }
+                        mainHandler.post {
+                            if (service.destroyed) result.set(SessionResult(SessionError.ERROR_INVALID_STATE))
+                            else {
+                                invalidateQueue()
+                                session.player.setMediaItems(items)
+                                session.player.prepare()
+                                session.player.play()
+                                result.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                            }
+                        }
+                    } catch (error: Exception) {
+                        DiagnosticLog.record(context, "voice-search", error)
+                        result.set(SessionResult(SessionError.ERROR_IO))
+                    }
+                }
+                return result
+            }
             if (customCommand.customAction == LIBRARY_QUEUE_ACTION) {
                 val sourceType = args.getString("source_type").orEmpty().ifBlank { "all" }
                 val selectedUri = args.getString("selected_uri").orEmpty()
@@ -847,7 +902,8 @@ class PlaybackService : MediaLibraryService() {
                             if (!queueGate.isCurrent(token) || service.destroyed) firstApplied.set(false)
                             else try {
                                 session.player.setMediaItem(trackItem(selected))
-                                session.player.shuffleModeEnabled = shuffle
+                                // Only an explicit shuffle request changes the mode the user chose.
+                                if (shuffle) session.player.shuffleModeEnabled = true
                                 session.player.prepare()
                                 session.player.playWhenReady = queueGate.shouldPlay(token)
                                 queueGate.markSeeded(token)
@@ -1089,13 +1145,18 @@ class PlaybackService : MediaLibraryService() {
             const val SLEEP_TIMER_ACTION = "hires.vthiresaudio.action.SLEEP_TIMER"
             const val MEDIA_ID = "media_id"
             const val UPDATE_METADATA_ACTION = "hires.vthiresaudio.action.UPDATE_METADATA"
+            const val VOICE_SEARCH_ACTION = "hires.vthiresaudio.action.VOICE_SEARCH"
             const val MORE_ID = "more"
             const val SEARCH_RESULT_LIMIT = 100
             const val VOICE_QUEUE_LIMIT = 200
         }
     }
 
-    private companion object { const val ROOT_ID = "root" }
+    private companion object {
+        const val ROOT_ID = "root"
+        const val HISTORY_WRITE_INTERVAL_MS = 30_000L
+        const val KEY_SKIP_SILENCE = "silence_skipping_enabled"
+    }
 
 }
 

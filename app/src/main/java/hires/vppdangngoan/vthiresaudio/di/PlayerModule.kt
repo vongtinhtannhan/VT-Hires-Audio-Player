@@ -4,27 +4,31 @@ import android.content.Context
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
-import dagger.hilt.android.components.ActivityComponent
-import dagger.hilt.android.qualifiers.ActivityContext
-import dagger.hilt.android.scopes.ActivityScoped
+import dagger.hilt.android.ActivityRetainedLifecycle
+import dagger.hilt.android.components.ActivityRetainedComponent
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.android.scopes.ActivityRetainedScoped
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
 
 /**
- * Cung cấp [PlaybackController] theo vòng đời Activity thay vì Singleton toàn app.
+ * Cung cấp [PlaybackController] theo vòng đời "retained" của Activity.
  *
- * Lý do dùng @ActivityScoped (không phải @Singleton): controller giữ kết nối
- * MediaController và gọi [PlaybackController.release] trong [android.app.Activity.onDestroy].
- * Nếu là Singleton, xoay màn hình (Activity destroy/recreate) sẽ tái sử dụng instance
- * đã release khiến phát nhạc gãy. Phạm vi Activity giữ đúng hành vi cũ
- * (remember + DisposableEffect) nhưng qua Hilt thay vì khởi tạo thủ công.
+ * Xoay màn hình không kết nối lại MediaController (việc đó truyền lại toàn bộ timeline
+ * qua Binder). Không dùng Singleton vì controller phải được release khi Activity kết
+ * thúc thật sự, để service có thể dừng khi không còn phát.
  */
 @Module
-@InstallIn(ActivityComponent::class)
+@InstallIn(ActivityRetainedComponent::class)
 object PlayerModule {
 
     @Provides
-    @ActivityScoped
-    fun providePlaybackController(@ActivityContext context: Context): PlaybackController {
-        return PlaybackController(context)
+    @ActivityRetainedScoped
+    fun providePlaybackController(
+        @ApplicationContext context: Context,
+        lifecycle: ActivityRetainedLifecycle,
+    ): PlaybackController {
+        return PlaybackController(context).also { controller ->
+            lifecycle.addOnClearedListener { controller.release() }
+        }
     }
 }

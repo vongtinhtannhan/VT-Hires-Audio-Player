@@ -45,6 +45,7 @@ import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import hires.vppdangngoan.vthiresaudio.core.database.PlaylistEntity
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
 import hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore
+import hires.vppdangngoan.vthiresaudio.core.database.AutoPlaylistSummary
 import hires.vppdangngoan.vthiresaudio.core.database.asDomain
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
 import androidx.compose.foundation.lazy.grid.*
@@ -68,17 +69,19 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
     var renameText by remember { mutableStateOf("") }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
-    val allTracks by dao.observeAllTracks().collectAsStateWithLifecycle(emptyList())
     val selectedTracks by remember(selectedPlaylistId) {
         selectedPlaylistId?.let { dao.observeTracks(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
     }.collectAsStateWithLifecycle(emptyList())
 
     val mostPlayed by trackDao.observeMostPlayed().collectAsStateWithLifecycle(emptyList())
     val recentlyAdded by trackDao.observeRecentlyAdded().collectAsStateWithLifecycle(emptyList())
-    val favorites by trackDao.observeFavorites().collectAsStateWithLifecycle(emptyList())
-    val hires by trackDao.observeByQuality("Hires").collectAsStateWithLifecycle(emptyList())
-    val lossless by trackDao.observeByQuality("Lossless").collectAsStateWithLifecycle(emptyList())
-    val lossy by trackDao.observeByQuality("Lossy").collectAsStateWithLifecycle(emptyList())
+    // Rows only show a count and one cover, so aggregate in SQL instead of loading whole groups.
+    val summaries by trackDao.observeAutoPlaylistSummaries().collectAsStateWithLifecycle(emptyList())
+    fun summary(key: String) = summaries.firstOrNull { it.groupKey == key } ?: AutoPlaylistSummary(key, 0, null)
+    val favorites = summary("favorites")
+    val hires = summary("Hires")
+    val lossless = summary("Lossless")
+    val lossy = summary("Lossy")
 
 
 
@@ -125,10 +128,10 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                 }
                 item { AutoPlaylistRow("Nghe nhiều", mostPlayed.size, mostPlayed.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "most-played") } }
                 item { AutoPlaylistRow("Mới thêm vào", recentlyAdded.size, recentlyAdded.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "recently-added") } }
-                item { AutoPlaylistRow("Yêu thích", favorites.size, favorites.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "favorites") } }
-                item { AutoPlaylistRow("Hi-Res", hires.size, hires.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "hires") } }
-                item { AutoPlaylistRow("Lossless", lossless.size, lossless.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "lossless") } }
-                item { AutoPlaylistRow("Lossy", lossy.size, lossy.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "lossy") } }
+                item { AutoPlaylistRow("Yêu thích", favorites.count, favorites.artworkId) { navController?.navigate("playlist/auto/" + "favorites") } }
+                item { AutoPlaylistRow("Hi-Res", hires.count, hires.artworkId) { navController?.navigate("playlist/auto/" + "hires") } }
+                item { AutoPlaylistRow("Lossless", lossless.count, lossless.artworkId) { navController?.navigate("playlist/auto/" + "lossless") } }
+                item { AutoPlaylistRow("Lossy", lossy.count, lossy.artworkId) { navController?.navigate("playlist/auto/" + "lossy") } }
 
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                     Text("PLAYLIST CỦA TÔI", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(start = 18.dp, top = 24.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.primary)
@@ -148,10 +151,10 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                 item {
                     AutoPlaylistRow("Nghe nhiều", mostPlayed.size, mostPlayed.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "most-played") }
                     AutoPlaylistRow("Mới thêm vào", recentlyAdded.size, recentlyAdded.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "recently-added") }
-                    AutoPlaylistRow("Yêu thích", favorites.size, favorites.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "favorites") }
-                    AutoPlaylistRow("Hi-Res", hires.size, hires.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "hires") }
-                    AutoPlaylistRow("Lossless", lossless.size, lossless.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "lossless") }
-                    AutoPlaylistRow("Lossy", lossy.size, lossy.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "lossy") }
+                    AutoPlaylistRow("Yêu thích", favorites.count, favorites.artworkId) { navController?.navigate("playlist/auto/" + "favorites") }
+                    AutoPlaylistRow("Hi-Res", hires.count, hires.artworkId) { navController?.navigate("playlist/auto/" + "hires") }
+                    AutoPlaylistRow("Lossless", lossless.count, lossless.artworkId) { navController?.navigate("playlist/auto/" + "lossless") }
+                    AutoPlaylistRow("Lossy", lossy.count, lossy.artworkId) { navController?.navigate("playlist/auto/" + "lossy") }
                 }
 
                 item {
@@ -359,7 +362,7 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
                 "most-played" -> trackDao.observeMostPlayed()
                 "recently-added" -> trackDao.observeRecentlyAdded()
                 "favorites" -> trackDao.observeFavorites()
-                "hires" -> trackDao.observeByQuality("Hi-Res")
+                "hires" -> trackDao.observeByQuality("Hires")
                 "lossless" -> trackDao.observeByQuality("Lossless")
                 "lossy" -> trackDao.observeByQuality("Lossy")
                 else -> kotlinx.coroutines.flow.flowOf(emptyList())

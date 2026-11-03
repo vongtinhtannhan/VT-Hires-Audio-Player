@@ -25,7 +25,7 @@ class NavidromeDownloadManager internal constructor(private val cacheDirectory: 
         val identity = NavidromeIdentity.payload(server, username, trackId)
         val remoteId = NavidromeIdentity.remoteId(server, username, identity)
         val request = Request.Builder().url(navidromeStreamUrl(server, username, password, remoteId)).build()
-        NavidromeHttp.client.newCall(request).useCancellable { response ->
+        NavidromeHttp.downloadClient.newCall(request).useCancellable { response ->
             check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
             val body = response.body ?: error("Empty response")
             writeCacheFile(target, maxBytes) { body.byteStream() }

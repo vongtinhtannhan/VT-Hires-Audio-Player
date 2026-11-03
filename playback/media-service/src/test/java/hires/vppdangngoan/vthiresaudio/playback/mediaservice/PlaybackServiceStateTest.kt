@@ -20,7 +20,8 @@ class PlaybackServiceStateTest {
         }
         assertTrue(gate.isCurrent(token))
         assertTrue(gate.shouldInvalidateForCommand(androidx.media3.common.Player.COMMAND_STOP))
-        assertTrue(gate.shouldInvalidateForCommand(androidx.media3.common.Player.COMMAND_CHANGE_MEDIA_ITEMS))
+        // Enqueuing while the queue expands must not truncate it; replacing it invalidates via onSetMediaItems.
+        assertFalse(gate.shouldInvalidateForCommand(androidx.media3.common.Player.COMMAND_CHANGE_MEDIA_ITEMS))
         gate.begin(true)
         gate.markSeeded(token) // An old seed cannot change a new request.
         assertTrue(gate.shouldInvalidateForCommand(androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))

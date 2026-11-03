@@ -26,6 +26,9 @@ interface MusicSourceDao {
     @Query("SELECT COUNT(*) FROM tracks WHERE sourceId = :sourceId AND isExcluded = 0")
     fun observeTrackCount(sourceId: Long): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM tracks WHERE sourceId = :sourceId")
+    suspend fun countTracks(sourceId: Long): Int
+
     @Query("DELETE FROM playlist_tracks WHERE trackId IN (SELECT id FROM tracks WHERE sourceId = :sourceId)")
     suspend fun deletePlaylistLinks(sourceId: Long)
 
@@ -53,12 +56,24 @@ interface MusicSourceDao {
     @Query("DELETE FROM lyrics WHERE id NOT IN (SELECT DISTINCT lyricsId FROM tracks WHERE lyricsId IS NOT NULL)")
     suspend fun deleteOrphanLyrics()
 
+    @Query("DELETE FROM playback_history WHERE trackId NOT IN (SELECT id FROM tracks)")
+    suspend fun deleteOrphanHistory()
+
+    @Query("DELETE FROM playlist_tracks WHERE trackId NOT IN (SELECT id FROM tracks)")
+    suspend fun deleteOrphanPlaylistLinks()
+
+    @Query("DELETE FROM lyrics_translations WHERE trackId NOT IN (SELECT id FROM tracks)")
+    suspend fun deleteOrphanTranslations()
+
     @Transaction
     suspend fun cleanupOrphans() {
         deleteOrphanAlbums()
         deleteOrphanArtists()
         deleteOrphanArtwork()
         deleteOrphanLyrics()
+        deleteOrphanHistory()
+        deleteOrphanPlaylistLinks()
+        deleteOrphanTranslations()
     }
 
     @Transaction

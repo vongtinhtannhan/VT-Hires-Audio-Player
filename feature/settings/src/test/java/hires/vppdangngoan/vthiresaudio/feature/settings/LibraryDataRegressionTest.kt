@@ -32,6 +32,37 @@ class LibraryDataRegressionTest {
         } finally { db.close() }
     }
 
+    @Test fun autoPlaylistSummariesMatchTheQualityValuesStoredByScanners() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), MusicDatabase::class.java).build()
+        try {
+            val quality = hires.vppdangngoan.vthiresaudio.core.model.audioQuality("FLAC", 24, 96_000)
+            db.trackDao().upsert(TrackEntity(sourceId = 1, uri = "a", title = "A", qualityCategory = quality, artworkId = 7, isFavorite = true))
+            db.trackDao().upsert(TrackEntity(sourceId = 1, uri = "b", title = "B", qualityCategory = quality, artworkId = 3))
+            db.trackDao().upsert(TrackEntity(sourceId = 1, uri = "c", title = "C", qualityCategory = "Lossy"))
+            val summaries = db.trackDao().observeAutoPlaylistSummaries().first().associateBy { it.groupKey }
+            assertEquals(AutoPlaylistSummary("favorites", 1, 7), summaries["favorites"])
+            assertEquals(AutoPlaylistSummary("Hires", 2, 3), summaries["Hires"])
+            assertEquals(AutoPlaylistSummary("Lossy", 1, null), summaries["Lossy"])
+            // The detail screen filters by this exact stored value.
+            assertEquals(2, db.trackDao().observeByQuality("Hires").first().size)
+        } finally { db.close() }
+    }
+
+    @Test fun cleanupRemovesRowsOfDeletedTracksFromStatistics() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), MusicDatabase::class.java).build()
+        try {
+            val kept = db.trackDao().upsert(TrackEntity(sourceId = 1, uri = "kept", title = "Kept"))
+            db.playbackHistoryDao().insert(PlaybackHistoryEntity(trackId = kept, playedAt = 1))
+            db.playbackHistoryDao().insert(PlaybackHistoryEntity(trackId = kept + 100, playedAt = 2))
+            db.playlistDao().addTrack(PlaylistTrackEntity(1, kept + 100, 0))
+            db.lyricsTranslationDao().upsert(LyricsTranslationEntity(kept + 100, "vi", "text"))
+            db.musicSourceDao().cleanupOrphans()
+            assertEquals(1, db.maintenanceDao().historyCount())
+            assertTrue(db.playlistDao().trackIds(1).isEmpty())
+            assertEquals(0, db.maintenanceDao().translationCount())
+        } finally { db.close() }
+    }
+
     @Test fun literalSearchPagingCountAndPlaybackAgree() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), MusicDatabase::class.java).build()
         try {

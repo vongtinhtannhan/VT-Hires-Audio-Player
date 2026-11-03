@@ -32,6 +32,7 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                 KEY_ERROR to "Quyền truy cập thư mục đã bị thu hồi"
             ))
         }
+        hires.vppdangngoan.vthiresaudio.core.common.promoteToForeground(this, FOREGROUND_ID, "Đang quét thư viện nhạc")
         return runCatching {
             val generation = System.currentTimeMillis()
             database.trackDao().clearSeen(sourceId)
@@ -86,9 +87,14 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                         lastProgressAt.set(now)
                         setProgress(androidx.work.workDataOf(KEY_SCANNED to scanned, KEY_IMPORTED to imported, KEY_PAUSED to isPaused()))
                     }
-                })
+                },
+                // An unreadable file is still present: keep its row, and retry it next scan.
+                onFailed = { uri -> database.trackDao().recordSeen(ScanSeenEntity(sourceId, uri, generation)) })
             flushPending()
-            check(scanResult.failed == 0) { "Scan incomplete: ${scanResult.failed} files could not be read; existing library retained" }
+            if (scanResult.failed > 0) DiagnosticLog.record(applicationContext, "local-scan", "${scanResult.failed} files could not be read")
+            if (hires.vppdangngoan.vthiresaudio.core.database.isSuspiciousEmptyScan(scanResult.scanned, database.musicSourceDao().countTracks(sourceId))) {
+                return@runCatching Result.failure(androidx.work.workDataOf(KEY_ERROR to "Nguồn không trả về bài hát nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý."))
+            }
             database.trackDao().deleteNotSeen(sourceId, generation)
             database.trackDao().clearSeen(sourceId)
             hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.afterWrites {
@@ -98,7 +104,7 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                     database.artworkDao().storedPaths(),
                 )
             }
-            Result.success()
+            Result.success(androidx.work.workDataOf(KEY_FAILED to scanResult.failed))
         }.getOrElse { error ->
             if (error is CancellationException) throw error
             DiagnosticLog.record(applicationContext, "local-scan", error)
@@ -124,6 +130,8 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
         const val KEY_PAUSED = "paused"
         const val KEY_PERMISSION_REQUIRED = "permission_required"
         const val KEY_ERROR = "error"
+        const val KEY_FAILED = "failed"
+        private const val FOREGROUND_ID = 2403
         const val PREFS = "local_scan_control"
     }
 }

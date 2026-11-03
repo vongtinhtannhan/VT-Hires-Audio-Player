@@ -96,7 +96,7 @@ internal class FloatingLyricsWindow(private val context: Context, private val pl
         }
         val currentTitle = player.mediaMetadata.title?.toString().orEmpty()
         if (currentTitle != lastTitle) { title?.text = currentTitle; lastTitle = currentTitle }
-        val vi = context.resources.configuration.locales[0].language == "vi"
+        val vi = context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE).getBoolean("vietnamese", true)
         val offset = (offsets.all[current] as? Long) ?: 0L
         val value = (plainText ?: FloatingLyricsText.display(lines, player.currentPosition - offset))
             ?: if (source.isBlank()) { if (vi) "Bài hát chưa có lời" else "No lyrics for this track" }
@@ -110,7 +110,7 @@ internal class FloatingLyricsWindow(private val context: Context, private val pl
 
     @Suppress("DEPRECATION", "ClickableViewAccessibility")
     private fun createWindow() {
-        val vi = context.resources.configuration.locales[0].language == "vi"
+        val vi = context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE).getBoolean("vietnamese", true)
         val metrics = context.resources.displayMetrics
         val view = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(4), dp(12), dp(12))

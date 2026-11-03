@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LosslessPcmPackingTest {
+    @Test fun strictClockDoesNotCountFramesTwiceAfterADiscontinuity() {
+        assertEquals(1_000L, rebasedStartUs(1_000L, 0, 48_000))
+        // 48,000 frames already submitted, next buffer stamped 1 s later than the stream start.
+        val base = rebasedStartUs(1_000_000L, 48_000, 48_000)
+        assertEquals(1_000_000L, base + 48_000 * 1_000_000L / 48_000)
+    }
+
     private fun floats(vararg values: Float): ByteBuffer = ByteBuffer.allocate(values.size * 4)
         .order(ByteOrder.LITTLE_ENDIAN).apply { values.forEach { putFloat(it) }; flip() }
 

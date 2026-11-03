@@ -23,8 +23,9 @@ class PlaybackEventNotifier(context: Context) {
 
     fun show(key: String, title: String, message: String, cooldownMs: Long = 10_000L) {
         val now = System.currentTimeMillis()
-        val previous = lastShown.put(key, now)
+        val previous = lastShown[key]
         if (previous != null && now - previous < cooldownMs) return
+        lastShown[key] = now
 
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_more)

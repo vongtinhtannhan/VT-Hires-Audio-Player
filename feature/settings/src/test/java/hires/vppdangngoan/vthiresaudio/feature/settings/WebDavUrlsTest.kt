@@ -6,6 +6,13 @@ import org.junit.Test
 
 class WebDavUrlsTest {
     private val base = "https://nas/Music/".toHttpUrl()
+    @Test fun onlyAnExplicitHttpSchemeIsCleartext() {
+        assertTrue(isCleartextServer("http://192.168.1.2:4533"))
+        assertTrue(isCleartextServer("  HTTP://nas"))
+        assertFalse(isCleartextServer("https://nas"))
+        // A bare host is normalized to https://.
+        assertFalse(isCleartextServer("nas.local"))
+    }
     @Test fun preservesCasePlusAndResolvesRelativeToCurrentDirectory() {
         val upper = webDavResource(base, base, "Live/")
         val lower = webDavResource(base, base, "live/")

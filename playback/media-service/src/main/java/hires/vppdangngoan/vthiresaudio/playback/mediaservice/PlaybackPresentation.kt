@@ -2,6 +2,15 @@ package hires.vppdangngoan.vthiresaudio.playback.mediaservice
 
 /** Maps transport failures to a short action-oriented message for player surfaces. */
 object PlaybackPresentation {
+    const val EXTRA_OPEN_NOW_PLAYING = "hires.vthiresaudio.extra.OPEN_NOW_PLAYING"
+
+    /** Remote items also need the Wi-Fi lock; on-device files only need the CPU awake. */
+    fun wakeMode(mediaId: String?): Int {
+        val value = mediaId.orEmpty()
+        val onDevice = value.isEmpty() || value.startsWith("content://") || value.startsWith("file://")
+        return if (onDevice) androidx.media3.common.C.WAKE_MODE_LOCAL else androidx.media3.common.C.WAKE_MODE_NETWORK
+    }
+
     fun outputDeviceLabel(type: Int, name: String): String = when (type) {
         android.media.AudioDeviceInfo.TYPE_USB_DEVICE, android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "USB DAC/AMP · $name"
         android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,

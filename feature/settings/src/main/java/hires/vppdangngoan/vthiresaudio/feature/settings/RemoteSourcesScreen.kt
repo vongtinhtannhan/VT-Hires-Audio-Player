@@ -88,6 +88,7 @@ fun RemoteSourcesScreen(modifier: Modifier = Modifier, protocol: String? = null)
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Tên hiển thị") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(server, { server = it }, label = { Text(if (type == "smb") "Máy chủ / IP" else "URL WebDAV (https://…)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                if (type != "smb") CleartextWarning(server)
                 OutlinedTextField(username, { username = it }, label = { Text("Tài khoản") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(password, { password = it }, label = { Text("Mật khẩu") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
                 if (type == "smb") OutlinedTextField(domain, { domain = it }, label = { Text("Domain (không bắt buộc)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)

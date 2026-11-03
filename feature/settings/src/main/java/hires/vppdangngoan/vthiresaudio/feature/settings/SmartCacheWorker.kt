@@ -19,6 +19,7 @@ class SmartCacheWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun runWork(): Result = withContext(Dispatchers.IO) {
         val prefs = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ENABLED, false)) return@withContext Result.success()
+        hires.vppdangngoan.vthiresaudio.core.common.promoteToForeground(this@SmartCacheWorker, 2405, "Đang tải cache nhạc")
         val db = MusicDatabaseProvider.get(applicationContext)
         val groups = listOf(
             db.trackDao().getRecentlyAdded(5), db.trackDao().getRecentlyPlayed(5),

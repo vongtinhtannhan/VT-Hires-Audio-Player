@@ -53,6 +53,7 @@ fun LyricsScreen(modifier: Modifier = Modifier, playbackController: PlaybackCont
     val context = androidx.compose.ui.platform.LocalContext.current
     val ownedController = remember(context, playbackController) { if (playbackController == null) PlaybackController(context) else null }
     val controller = playbackController ?: requireNotNull(ownedController)
+    HoldFastProgress(controller)
     androidx.compose.runtime.DisposableEffect(ownedController) { onDispose { ownedController?.release() } }
     val progress by controller.progress.collectAsStateWithLifecycle()
     val snapshot by controller.snapshot.collectAsStateWithLifecycle()

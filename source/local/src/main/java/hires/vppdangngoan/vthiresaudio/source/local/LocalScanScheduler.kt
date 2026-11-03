@@ -19,8 +19,14 @@ object LocalScanScheduler {
 
     fun rememberedTree(context: Context): Uri? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(URI_KEY, null)?.let(Uri::parse)
 
-    /** Checks the persisted SAF grant without touching the provider. */
+    /** Checks the runtime permission or persisted SAF grant without touching the provider. */
     fun hasReadPermission(context: Context, uri: Uri): Boolean {
+        if (uri.scheme == "mediastore") {
+            // Without this permission MediaStore lists nothing rather than throwing.
+            val permission = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO
+                else android.Manifest.permission.READ_EXTERNAL_STORAGE
+            return context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
         if (uri.scheme != "content") return true
         return runCatching {
             context.contentResolver.persistedUriPermissions.any {

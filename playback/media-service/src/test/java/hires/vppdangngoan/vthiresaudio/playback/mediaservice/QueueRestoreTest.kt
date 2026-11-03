@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class QueueRestoreTest {
+    @Test fun positionSavedByTheServiceFollowsItsSongThroughQueueChanges() {
+        val ids = listOf("a", "b", "c")
+        assertEquals(1 to 5_000L, resolveSavedPosition(ids, SavedPosition("b", 1, 5_000), 0, 9))
+        assertEquals(2 to 5_000L, resolveSavedPosition(ids, SavedPosition("c", 0, 5_000), 0, 9))
+        assertEquals(1 to 0L, resolveSavedPosition(ids, SavedPosition("gone", 2, 5_000), 1, 9))
+        assertEquals(1 to 9L, resolveSavedPosition(ids, null, 1, 9))
+    }
+
     @Test fun largeQueueUsesBoundedBulkLookups() = runBlocking {
         val tracks = (0..1_000).associate { index ->
             val uri = "test://$index"

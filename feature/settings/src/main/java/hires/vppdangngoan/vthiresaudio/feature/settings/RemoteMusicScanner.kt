@@ -1,6 +1,8 @@
 package hires.vppdangngoan.vthiresaudio.feature.settings
 
 import android.content.Context
+import hires.vppdangngoan.vthiresaudio.core.model.PLAYABLE_AUDIO_EXTENSIONS
+import hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel
 import hires.vppdangngoan.vthiresaudio.core.model.audioQuality
 import android.net.Uri
 import android.media.MediaMetadataRetriever
@@ -53,23 +55,22 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
     }
 
     suspend fun test(config: RemoteSourceConfig): String = client(config).use { remote ->
-        require(config.server.isNotBlank()) { "Thiếu máy chủ SMB hoặc địa chỉ IP" }
+        require(config.server.isNotBlank()) { "Thiếu máy chủ hoặc địa chỉ IP" }
         if (config.type.equals("smb", true)) require(config.share.isNotBlank()) { "Thiếu tên Share SMB" }
         val entries = remote.list()
         val files = entries.count { !it.directory }
         val folders = entries.count { it.directory }
-        // DSD (.dsf/.dff) bị loại: ExoPlayer không có decoder nên quét vào sẽ lỗi phát.
-        // Xem UNSUPPORTED_FORMATS bên dưới — file DSD được bỏ qua kèm log thay vì import.
-        val audioExtensions = setOf("flac", "wav", "m4a", "alac", "mp3", "aac", "ogg", "opus", "wma", "ape", "aiff", "aif", "mka", "mp4")
+        // Xem UNSUPPORTED_FORMATS bên dưới: các định dạng này được bỏ qua kèm log thay vì import.
+        val audioExtensions = PLAYABLE_AUDIO_EXTENSIONS
         val skippedUnsupported = entries.count { !it.directory && it.path.substringAfterLast('.', "").lowercase() in UNSUPPORTED_FORMATS }
-        if (skippedUnsupported > 0) DiagnosticLog.record(context, "remote-scan", "Bỏ qua $skippedUnsupported file DSD (.dsf/.dff) chưa được hỗ trợ decoder")
+        if (skippedUnsupported > 0) DiagnosticLog.record(context, "remote-scan", "Bỏ qua $skippedUnsupported file định dạng chưa được hỗ trợ (${UNSUPPORTED_FORMATS.joinToString()})")
         val audioEntries = entries.filter { !it.directory && it.path.substringAfterLast('.', "").lowercase() in audioExtensions }
         val extensions = audioEntries.groupingBy { it.path.substringAfterLast('.', "").lowercase() }.eachCount()
             .entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key.uppercase()}=${it.value}" }
         val samples = audioEntries.take(3).joinToString(" | ") { it.path }
         buildString {
-            append("SMB kết nối thành công\n")
-            append("Share: ${config.share}\n")
+            append("${config.type.uppercase()} kết nối thành công\n")
+            if (config.type.equals("smb", true)) append("Share: ${config.share}\n")
             append("Thư mục: $folders · File: $files\n")
             append("Audio nhận diện: ${audioEntries.size}")
             if (extensions.isNotBlank()) append(" ($extensions)")
@@ -89,12 +90,16 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
     }
 
     suspend fun scan(config: RemoteSourceConfig, slowMode: Boolean = true, isPaused: suspend () -> Boolean = { false }, progress: suspend (RemoteScanProgress) -> Unit): Int {
-        val audioExtensions = setOf("flac", "wav", "m4a", "alac", "mp3", "aac", "ogg", "opus", "wma", "ape", "aiff", "aif", "mka", "mp4")
+        val audioExtensions = PLAYABLE_AUDIO_EXTENSIONS
         return client(config).use { remote ->
             val generation = System.currentTimeMillis()
             database.trackDao().clearSeen(config.sourceId)
             val entries = remote.list()
             val audio = entries.filter { !it.directory && it.path.substringAfterLast('.', "").lowercase() in audioExtensions }
+            // An unmounted NAS volume lists successfully but empty; never treat that as deletion.
+            check(!isSuspiciousEmptyScan(audio.size, database.musicSourceDao().countTracks(config.sourceId))) {
+                "Nguồn không trả về bài hát nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý."
+            }
             // Large SMB libraries must be indexed from directory metadata first; downloading
             // every track just to extract artwork would make a scan appear stuck for hours.
             val bulkMode = false // Every library size receives bounded range-based metadata reads.
@@ -215,12 +220,12 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                             trackNumber = meta(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.substringBefore('/')?.toIntOrNull(),
                             discNumber = meta(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)?.substringBefore('/')?.toIntOrNull(),
                             durationMs = meta(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull(),
-                            codec = entry.path.substringAfterLast('.').uppercase(),
+                            codec = audioCodecLabel(entry.path.substringAfterLast('.'), audioFormat?.getString(MediaFormat.KEY_MIME)),
                             bitrate = audioFormat.intOrNull(MediaFormat.KEY_BIT_RATE)?.div(1000) ?: meta(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.div(1000),
                             sampleRate = audioFormat.intOrNull(MediaFormat.KEY_SAMPLE_RATE) ?: meta(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull(),
                             bitDepth = audioFormat.intOrNull("bits-per-sample") ?: meta(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull(),
                             channels = audioFormat.intOrNull(MediaFormat.KEY_CHANNEL_COUNT),
-                            qualityCategory = audioQuality(entry.path.substringAfterLast('.'),
+                            qualityCategory = audioQuality(audioCodecLabel(entry.path.substringAfterLast('.'), audioFormat?.getString(MediaFormat.KEY_MIME)),
                                 audioFormat.intOrNull("bits-per-sample") ?: meta(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull(),
                                 audioFormat.intOrNull(MediaFormat.KEY_SAMPLE_RATE) ?: meta(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull()),
                             fileSize = entry.size, artworkId = artworkId, lyricsId = lyricsId,
@@ -283,10 +288,8 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
 
     private companion object {
         const val MAX_ARTWORK_BYTES = 32 * 1024 * 1024
-        const val MAX_METADATA_FILE_BYTES = 512L * 1024 * 1024
-        const val MIN_FREE_CACHE_BYTES = 96L * 1024 * 1024
         /** Định dạng quét thấy nhưng ExoPlayer chưa decode được — bỏ qua kèm log thay vì import rồi lỗi phát. */
-        val UNSUPPORTED_FORMATS = setOf("dsf", "dff")
+        val UNSUPPORTED_FORMATS = setOf("dsf", "dff", "ape", "wma", "aiff", "aif")
         fun formatDuration(seconds: Long): String = when {
             seconds >= 3600 -> "${seconds / 3600}g ${(seconds % 3600) / 60}p"
             seconds >= 60 -> "${seconds / 60}p"
@@ -303,6 +306,8 @@ private class WebDavClient(private val config: RemoteSourceConfig) : RemoteClien
         .readTimeout(90, TimeUnit.SECONDS)
         .callTimeout(180, TimeUnit.SECONDS)
         .build()
+    // callTimeout also covers the response body, so whole-file reads must not inherit it.
+    private val downloadHttp = http.newBuilder().callTimeout(0, TimeUnit.SECONDS).build()
     private val base = normalizeBase(config.server, config.path)
     private val auth = Credentials.basic(config.username, config.password)
     // Keep the exact href returned by the server. Some NAS WebDAV servers use a
@@ -405,7 +410,7 @@ private class WebDavClient(private val config: RemoteSourceConfig) : RemoteClien
 
     override fun open(path: String): InputStream {
         val url = resourceUrls[path.trim('/')] ?: (base + encodePath(path)).toHttpUrl()
-        val response = http.newCall(Request.Builder().url(url).header("Authorization", auth).build()).execute()
+        val response = downloadHttp.newCall(Request.Builder().url(url).header("Authorization", auth).build()).execute()
         check(response.isSuccessful) { response.close(); "WebDAV download failed: ${response.code}" }
         return response.body?.byteStream() ?: run { response.close(); error("WebDAV returned an empty file") }
     }

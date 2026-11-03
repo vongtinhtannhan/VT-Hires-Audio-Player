@@ -587,7 +587,7 @@ fun PlaybackSettingsScreen(vietnamese: Boolean) {
         SettingsGroup {
             SettingsSwitchRow(
                 if (vi) "Bỏ qua khoảng lặng" else "Skip silence",
-                if (vi) "Tự động rút ngắn đoạn im lặng dài · áp dụng khi khởi tạo lại phiên phát" else "Shortens long silent sections · applies when the playback session restarts",
+                if (vi) "Tự động rút ngắn đoạn im lặng dài · chỉ áp dụng với nhạc 16-bit, tắt khi bật USB Hi-Fi" else "Shortens long silent sections · 16-bit audio only, off while USB Hi-Fi is on",
                 silenceSkippingEnabled,
             ) {
                 silenceSkippingEnabled = it

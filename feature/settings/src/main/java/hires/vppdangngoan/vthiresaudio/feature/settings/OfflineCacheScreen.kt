@@ -82,7 +82,7 @@ fun OfflineCacheScreen(modifier: Modifier = Modifier) {
         if (uri != null) runStorageTask {
             val json = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { readBackupText(it) } ?: error("Cannot read backup file") }
             val result = UserDataBackup.restore(context, json)
-            "Phục hồi: ${result.favorites} yêu thích, ${result.playlists} playlist, ${result.history} lịch sử, ${result.lyrics} lyric, ${result.translations} bản dịch"
+            "Phục hồi: ${result.favorites} yêu thích, ${result.playlists} playlist, ${result.history} lịch sử, ${result.lyrics} lyric, ${result.translations} bản dịch" + if (result.missingTracks > 0) " · bỏ qua ${result.missingTracks} bài không có trong thư viện" else ""
         }
     }
 

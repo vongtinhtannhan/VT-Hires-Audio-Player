@@ -43,6 +43,7 @@ class LocalMusicScanner(
         parallelism: Int = 1,
         slowMode: Boolean = true,
         onProgress: suspend (scanned: Int, imported: Int) -> Unit = { _, _ -> },
+        onFailed: suspend (uri: String) -> Unit = { },
     ): ScanResult {
         if (treeUri.scheme == MEDIASTORE_SCHEME) {
             return scanMediaStore(
@@ -59,6 +60,7 @@ class LocalMusicScanner(
                 parallelism = parallelism,
                 slowMode = slowMode,
                 onProgress = onProgress,
+                onFailed = onFailed,
             )
         }
         val root = if (treeUri.scheme == "file") {
@@ -122,7 +124,7 @@ class LocalMusicScanner(
                     }
                         runCatching { readTrack(file, sourceId, file.length(), file.lastModified(), directoryEntries[file.parentFile?.uri?.toString()].orEmpty(), generation, onArtwork, onLyrics, onArtist, onAlbum) }
                             .onSuccess { track -> onTrack(track.copy(sidecarFingerprint = fingerprint)); imported.incrementAndGet() }
-                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed.incrementAndGet() }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed.incrementAndGet(); onFailed(file.uri.toString()) }
                         val current = scanned.incrementAndGet()
                         if (current % 8 == 0 || current == files.size) onProgress(current, imported.get())
                     }
@@ -157,6 +159,7 @@ class LocalMusicScanner(
         parallelism: Int,
         slowMode: Boolean,
         onProgress: suspend (scanned: Int, imported: Int) -> Unit,
+        onFailed: suspend (uri: String) -> Unit,
     ): ScanResult = withContext(Dispatchers.IO) {
         val collection = if (Build.VERSION.SDK_INT >= 29) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -216,7 +219,7 @@ class LocalMusicScanner(
                             }.onSuccess {
                                 onTrack(it)
                                 imported.incrementAndGet()
-                            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed.incrementAndGet() }
+                            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed.incrementAndGet(); onFailed(candidate.uri.toString()) }
                         }
                         val current = scanned.incrementAndGet()
                         if (current % 8 == 0 || current == candidates.size) onProgress(current, imported.get())
@@ -274,12 +277,13 @@ class LocalMusicScanner(
                 trackNumber = metadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.substringBefore('/')?.toIntOrNull(),
                 discNumber = metadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)?.substringBefore('/')?.toIntOrNull(),
                 durationMs = metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull(),
-                codec = candidate.name.substringAfterLast('.', "audio").uppercase(Locale.ROOT),
+                codec = hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel(candidate.name.substringAfterLast('.', "audio"), audioFormat?.getStringOrNull(MediaFormat.KEY_MIME)),
                 bitrate = audioFormat?.getIntegerOrNull(MediaFormat.KEY_BIT_RATE)?.div(1000)
                     ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.div(1000),
                 sampleRate = audioFormat?.getIntegerOrNull(MediaFormat.KEY_SAMPLE_RATE),
                 bitDepth = audioFormat?.getIntegerOrNull("bits-per-sample")
-                    ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull(),
+                    ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull()
+                    ?: audioFormat?.getIntegerOrNull(MediaFormat.KEY_PCM_ENCODING)?.let { encoding -> when (encoding) { 2 -> 16; 3 -> 8; 4 -> 32; else -> null } },
                 channels = audioFormat?.getIntegerOrNull(MediaFormat.KEY_CHANNEL_COUNT),
                 fileSize = candidate.size,
                 artworkId = artworkId,
@@ -291,8 +295,9 @@ class LocalMusicScanner(
                 metadataVersion = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.VERSION,
                 folder = candidate.folder,
                 qualityCategory = computeQualityCategory(
-                    codec = candidate.name.substringAfterLast('.', "audio").uppercase(Locale.ROOT),
-                    bitDepth = audioFormat?.getIntegerOrNull("bits-per-sample") ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull(),
+                    codec = hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel(candidate.name.substringAfterLast('.', "audio"), audioFormat?.getStringOrNull(MediaFormat.KEY_MIME)),
+                    bitDepth = audioFormat?.getIntegerOrNull("bits-per-sample") ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull()
+                        ?: audioFormat?.getIntegerOrNull(MediaFormat.KEY_PCM_ENCODING)?.let { encoding -> when (encoding) { 2 -> 16; 3 -> 8; 4 -> 32; else -> null } },
                     sampleRate = audioFormat?.getIntegerOrNull(MediaFormat.KEY_SAMPLE_RATE),
                     bitrate = audioFormat?.getIntegerOrNull(MediaFormat.KEY_BIT_RATE)?.div(1000) ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.div(1000)
                 )
@@ -349,7 +354,7 @@ class LocalMusicScanner(
                 trackNumber = metadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.substringBefore('/')?.toIntOrNull(),
                 discNumber = metadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)?.substringBefore('/')?.toIntOrNull(),
                 durationMs = metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull(),
-                codec = uri.lastPathSegment.orEmpty().substringAfterLast('.', "audio").uppercase(Locale.ROOT),
+                codec = hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel(uri.lastPathSegment.orEmpty().substringAfterLast('.', "audio"), audioFormat?.getStringOrNull(MediaFormat.KEY_MIME)),
                 bitrate = audioFormat?.getIntegerOrNull(MediaFormat.KEY_BIT_RATE)?.div(1000)
                     ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.div(1000),
                 sampleRate = audioFormat?.getIntegerOrNull(MediaFormat.KEY_SAMPLE_RATE),
@@ -366,7 +371,7 @@ class LocalMusicScanner(
                 metadataVersion = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.VERSION,
                 folder = file.parentFile?.name,
                 qualityCategory = computeQualityCategory(
-                    codec = uri.lastPathSegment.orEmpty().substringAfterLast('.', "audio").uppercase(Locale.ROOT),
+                    codec = hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel(uri.lastPathSegment.orEmpty().substringAfterLast('.', "audio"), audioFormat?.getStringOrNull(MediaFormat.KEY_MIME)),
                     bitDepth = audioFormat?.getIntegerOrNull("bits-per-sample")
                         ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull()
                         ?: audioFormat?.getIntegerOrNull(MediaFormat.KEY_PCM_ENCODING)?.let { encoding -> when (encoding) { 2 -> 16; 3 -> 8; 4 -> 32; else -> null } },
@@ -445,7 +450,7 @@ class LocalMusicScanner(
         private const val MEDIASTORE_SCHEME = "mediastore"
         private const val MAX_ARTWORK_BYTES = 32 * 1024 * 1024
         private const val MAX_LYRICS_CHARS = 1_000_000
-        val DEFAULT_EXTENSIONS = setOf("flac", "wav", "m4a", "alac", "mp3", "aac", "ogg", "opus")
+        val DEFAULT_EXTENSIONS = hires.vppdangngoan.vthiresaudio.core.model.PLAYABLE_AUDIO_EXTENSIONS
         
         fun computeQualityCategory(codec: String?, bitDepth: Int?, sampleRate: Int?, bitrate: Int?): String {
             return hires.vppdangngoan.vthiresaudio.core.model.audioQuality(codec, bitDepth, sampleRate)

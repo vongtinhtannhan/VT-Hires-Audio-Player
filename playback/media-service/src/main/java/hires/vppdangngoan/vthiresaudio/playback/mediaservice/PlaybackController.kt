@@ -108,8 +108,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     private var queueAutoplay = false
     private var cachedQueueSignature = ""
     private var cachedQueueEntries: List<QueueEntry> = emptyList()
-    private var cachedEncodedQueue = ""
-    private var lastPersistenceAt = 0L
+    private var released = false
     private var cachedTrackUri: String? = null
     private var cachedArtworkData: ByteArray? = null
     private var cachedCodec: String? = null
@@ -125,15 +124,26 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     private var cachedOutputDevice: String? = null
     private var lastOutputCheckAt = 0L
     private var clientError: String? = null
+    private var fastProgressHolders = 0
+
+    /** Screens that animate lyrics hold this; the seek bar alone does not need 10 updates a second. */
+    fun acquireFastProgress() { fastProgressHolders++ }
+    fun releaseFastProgress() { fastProgressHolders = (fastProgressHolders - 1).coerceAtLeast(0) }
 
     init {
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        connectionJob = scope.launch {
+        connectionJob = connect()
+    }
+
+    private fun connect(delayMs: Long = 0L): Job {
+        val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+        return scope.launch {
             try {
-                controller = connectWithRetry(context, token).also {
+                if (delayMs > 0) delay(delayMs)
+                controller = connectWithRetry(appContext, token, ::handleDisconnected).also {
                 it.addListener(object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) {
-                        if (events.contains(Player.EVENT_TIMELINE_CHANGED) || events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) {
+                        // Metadata changes on every transition; only the timeline can change queue rows.
+                        if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
                             cachedQueueSignature = ""
                             queueSnapshotJob?.cancel()
                             queueSnapshotJob = scope.launch { delay(180); publish(player) }
@@ -153,8 +163,6 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                     }
                 })
                 publish(it)
-                it.repeatMode = persistence.getInt("repeat", it.repeatMode)
-                it.shuffleModeEnabled = persistence.getBoolean("shuffle", it.shuffleModeEnabled)
                 restoreQueue(it)
                 val request = pendingQueue
                 pendingQueue = null
@@ -173,14 +181,14 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                         .collectLatest { observerCount ->
                             val observed = observerCount > 0
                             while (isActive) {
-                                // Karaoke needs 100 ms only while a visible UI observes progress.
+                                // Karaoke needs 100 ms only while a visible player or lyric screen holds it.
                                 // New subscribers immediately receive a fresh position. Player events
                                 // still publish paused seeks; the 5 s maintenance persists playback.
                                 if (observed && it.isPlaying) publishProgress(it)
                                 if (it.currentMediaItem != null &&
                                     android.os.SystemClock.elapsedRealtime() - lastOutputCheckAt >= 5_000L
                                 ) publish(it)
-                                delay(if (!observed) 5_000L else if (it.isPlaying) 100L else 1_000L)
+                                delay(progressTickMs(observed, it.isPlaying, fastProgressHolders > 0))
                             }
                         }
                 }
@@ -195,17 +203,37 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         }
     }
 
+    /** Without this the UI would keep sending commands to a dead session until the app restarts. */
+    private fun handleDisconnected(lost: MediaController) {
+        if (released || lost !== controller) return
+        controller = null
+        progressJob?.cancel()
+        metadataJob?.cancel()
+        lastMetadataUri = null
+        cachedQueueSignature = ""
+        restoreAttempted = false
+        connectionJob = connect(delayMs = 1_000L)
+    }
+
+    private fun reconnectIfFailed() {
+        if (controller == null && !released && connectionJob.isCompleted) connectionJob = connect()
+    }
+
     fun playFromSearch(query: String, extras: android.os.Bundle?) {
         val requestId = beginQueueRequest()
         queueBuildJob = scope.launch {
             connectionJob.join()
             if (requestId != queueRequestId) return@launch
             val player = controller ?: return@launch
-            val request = MediaItem.Builder().setRequestMetadata(MediaItem.RequestMetadata.Builder()
-                .setSearchQuery(query).setExtras(extras).build()).build()
-            player.setMediaItem(request)
-            player.prepare()
-            player.play()
+            // A session command, not setMediaItem: the controller would mask the queue with
+            // the placeholder item before knowing whether the library has any match.
+            val result = player.sendCustomCommand(
+                androidx.media3.session.SessionCommand(VOICE_SEARCH_ACTION, android.os.Bundle.EMPTY),
+                android.os.Bundle().apply { putString("query", query); putBundle("extras", extras) },
+            ).await()
+            if (requestId == queueRequestId && result.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) {
+                reportError("Không tìm thấy bài hát phù hợp trong thư viện")
+            }
         }
     }
 
@@ -231,7 +259,8 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                     return@launch
                 }
                 applyDirectQueue(items, startIndex)
-                setShuffleEnabled(shuffle)
+                // Only an explicit shuffle request changes the mode the user chose.
+                if (shuffle) setShuffleEnabled(true)
                 if (queueAutoplay) play()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -244,6 +273,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     }
 
     private fun beginQueueRequest(): Long {
+        reconnectIfFailed()
         queueBuildJob?.cancel()
         queueBuildJob = null
         queueRequestId++
@@ -263,6 +293,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         } ?: run { pendingQueue = PendingQueueRequest.Direct(items, startIndex.coerceIn(items.indices)) }
     }
     fun play() {
+        reconnectIfFailed()
         queueAutoplay = true
         controller?.sendCustomCommand(
             androidx.media3.session.SessionCommand(CANCEL_PENDING_QUEUE_ACTION, android.os.Bundle.EMPTY),
@@ -304,14 +335,8 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     fun seekTo(positionMs: Long) { controller?.seekTo(positionMs) }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.seekToPreviousMediaItem() }
-    fun setRepeatMode(mode: Int) {
-        persistence.edit().putInt("repeat", mode).apply()
-        controller?.repeatMode = mode
-    }
-    fun setShuffleEnabled(enabled: Boolean) {
-        persistence.edit().putBoolean("shuffle", enabled).apply()
-        controller?.shuffleModeEnabled = enabled
-    }
+    fun setRepeatMode(mode: Int) { controller?.repeatMode = mode }
+    fun setShuffleEnabled(enabled: Boolean) { controller?.shuffleModeEnabled = enabled }
     fun moveQueueItem(from: Int, to: Int) { controller?.moveMediaItem(from, to) }
     fun removeQueueItem(index: Int) { controller?.removeMediaItem(index) }
     fun removeQueueEntry(entryId: String) {
@@ -409,6 +434,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     }
 
     fun release() {
+        released = true
         connectionJob.cancel()
         queueSnapshotJob?.cancel()
         queuePersistenceJob?.cancel()
@@ -455,19 +481,13 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                 val item = player.getMediaItemAt(index)
                 QueueEntry(index, item.mediaId, item.mediaMetadata.title?.toString(), item.mediaMetadata.artist?.toString(), item.mediaMetadata.extras?.getString(QUEUE_ENTRY_ID) ?: "$index:${item.mediaId}")
             }
-            cachedEncodedQueue = ""
             queuePersistenceJob?.cancel()
             val entries = cachedQueueEntries
             if (entries.isNotEmpty()) queuePersistenceJob = scope.launch {
                 val encoded = withContext(Dispatchers.Default) {
                     entries.joinToString("|") { Base64.encodeToString(it.mediaId.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) }
                 }
-                if (entries === cachedQueueEntries) {
-                    cachedEncodedQueue = encoded
-                    persistence.edit().putString("queue", encoded)
-                        .putInt("index", player.currentMediaItemIndex).putLong("position", player.currentPosition)
-                        .putInt("repeat", player.repeatMode).putBoolean("shuffle", player.shuffleModeEnabled).apply()
-                }
+                if (entries === cachedQueueEntries) persistence.edit().putString("queue", encoded).apply()
             }
         }
         
@@ -510,15 +530,6 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             // A timeline can become empty through removal of its last item,
             // not only through clearQueue(). Never restore those deleted entries.
             persistence.edit().remove("queue").remove("index").remove("position").apply()
-        } else if (player.mediaItemCount > 0 && cachedEncodedQueue.isNotEmpty() && now - lastPersistenceAt >= 5_000L) {
-            lastPersistenceAt = now
-            persistence.edit()
-                .putString("queue", cachedEncodedQueue)
-                .putInt("index", player.currentMediaItemIndex)
-                .putLong("position", player.currentPosition)
-                .putInt("repeat", player.repeatMode)
-                .putBoolean("shuffle", player.shuffleModeEnabled)
-                .apply()
         }
     }
 
@@ -627,12 +638,11 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         }
         if (restored.isNotEmpty() && player.mediaItemCount == 0) {
             val restoredUris = restored.mapTo(HashSet()) { (track, _) -> track.uri }
-            val restoredIndex = restoredQueueIndex(storedIds, persistence.getInt("index", 0), restoredUris, restored.size)
+            val (savedIndex, savedPosition) = resolveSavedPosition(storedIds, PlaybackPositionStore.read(appContext), persistence.getInt("index", 0), persistence.getLong("position", 0L))
+            val restoredIndex = restoredQueueIndex(storedIds, savedIndex, restoredUris, restored.size)
             val duration = restored[restoredIndex].first.durationMs ?: Long.MAX_VALUE
-            val position = persistence.getLong("position", 0L).coerceIn(0L, duration)
+            val position = savedPosition.coerceIn(0L, duration)
             player.setMediaItems(restored.map { it.second.withQueueIdentity() }, restoredIndex, position)
-            player.repeatMode = persistence.getInt("repeat", Player.REPEAT_MODE_OFF).coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
-            player.shuffleModeEnabled = persistence.getBoolean("shuffle", false)
             player.prepare()
         } else if (restored.isEmpty() && storedIds.isNotEmpty()) {
             persistence.edit().remove("queue").remove("index").remove("position").apply()
@@ -643,6 +653,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         const val LIBRARY_QUEUE_ACTION = "hires.vthiresaudio.action.PLAY_LIBRARY_QUEUE"
         const val SLEEP_TIMER_ACTION = "hires.vthiresaudio.action.SLEEP_TIMER"
         const val CANCEL_PENDING_QUEUE_ACTION = "hires.vthiresaudio.action.CANCEL_PENDING_QUEUE"
+        const val VOICE_SEARCH_ACTION = "hires.vthiresaudio.action.VOICE_SEARCH"
     }
 
     private fun currentOutputDevice(): String? {
@@ -668,9 +679,20 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     }
 }
 
-private suspend fun connectWithRetry(context: android.content.Context, token: SessionToken): MediaController {
+internal fun progressTickMs(observed: Boolean, playing: Boolean, fast: Boolean): Long = when {
+    !observed -> 5_000L
+    !playing -> 1_000L
+    fast -> 100L
+    else -> 250L
+}
+
+private suspend fun connectWithRetry(context: android.content.Context, token: SessionToken, onDisconnected: (MediaController) -> Unit): MediaController {
     return retryPlaybackConnection(discard = { it: MediaController -> it.release() }) {
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(controller: MediaController) = onDisconnected(controller)
+            })
+            .buildAsync()
         var acquired = false
         try { future.await().also { acquired = true } }
         finally { if (!acquired) MediaController.releaseFuture(future) }

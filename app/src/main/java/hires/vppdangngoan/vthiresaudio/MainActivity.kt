@@ -69,6 +69,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
+import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackPresentation
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.UsbAudioPolicy
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
 import hires.vppdangngoan.vthiresaudio.feature.library.playbackUri
@@ -156,15 +157,13 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var playbackController: PlaybackController
 
-    override fun onDestroy() {
-        if (::playbackController.isInitialized) playbackController.release()
-        super.onDestroy()
-    }
+    private var pendingNavigation by mutableStateOf<Intent?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleVoiceSearch(intent)
+        pendingNavigation = intent
     }
 
     private fun handleVoiceSearch(intent: Intent?) {
@@ -176,7 +175,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) handleVoiceSearch(intent)
+        if (savedInstanceState == null) {
+            handleVoiceSearch(intent)
+            // NavController handles a cold deep link by itself.
+            pendingNavigation = intent.takeIf { it.getBooleanExtra(PlaybackPresentation.EXTRA_OPEN_NOW_PLAYING, false) }
+        }
         enableEdgeToEdge()
         setContent {
             val prefs = getSharedPreferences("app_preferences", MODE_PRIVATE)
@@ -236,6 +239,18 @@ class MainActivity : ComponentActivity() {
                 ) {
                     val navController = rememberNavController()
                     val route by navController.currentBackStackEntryAsState()
+                    // The graph only exists once the Scaffold content has been composed.
+                    androidx.compose.runtime.LaunchedEffect(pendingNavigation, route != null) {
+                        val target = pendingNavigation ?: return@LaunchedEffect
+                        if (route == null) return@LaunchedEffect
+                        pendingNavigation = null
+                        if (target.getBooleanExtra(PlaybackPresentation.EXTRA_OPEN_NOW_PLAYING, false)) {
+                            navController.navigate("now-playing") { launchSingleTop = true }
+                        } else if (target.data != null) {
+                            // With NEW_TASK, handleDeepLink would restart the whole task.
+                            navController.handleDeepLink(Intent(target).apply { flags = flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv() })
+                        }
+                    }
                     val destinations = if (vietnamese) listOf(NavDestination("home", "Trang chủ", Icons.Outlined.Home), NavDestination("library", "Thư viện", Icons.Outlined.LibraryMusic), NavDestination("now-playing", "Đang phát", Icons.Outlined.GraphicEq), NavDestination("statistics", "Thống kê", Icons.Outlined.BarChart), NavDestination("settings", "Cài đặt", Icons.Outlined.Settings)) else listOf(NavDestination("home", "Home", Icons.Outlined.Home), NavDestination("library", "Library", Icons.Outlined.LibraryMusic), NavDestination("now-playing", "Now Playing", Icons.Outlined.GraphicEq), NavDestination("statistics", "Statistics", Icons.Outlined.BarChart), NavDestination("settings", "Settings", Icons.Outlined.Settings))
                     val currentRoute = route?.destination?.route
                     val isMainRoute = currentRoute in setOf("home", "library", "now-playing", "statistics", "settings")

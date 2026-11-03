@@ -269,6 +269,15 @@ fun MiniPlayerProgressText(controller: PlaybackController) {
     Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** Karaoke timing needs fine-grained positions only while one of these screens is composed. */
+@Composable
+internal fun HoldFastProgress(controller: PlaybackController) {
+    DisposableEffect(controller) {
+        controller.acquireFastProgress()
+        onDispose { controller.releaseFastProgress() }
+    }
+}
+
 @Composable
 private fun PlaybackProgressContent(
     controller: PlaybackController,
@@ -324,6 +333,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
     val artistAlbumColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.82f)
     val ownedController = remember(context, playbackController) { if (playbackController == null) PlaybackController(context) else null }
     val controller = playbackController ?: requireNotNull(ownedController)
+    HoldFastProgress(controller)
     val snapshot by controller.snapshot.collectAsStateWithLifecycle()
 
     val database = remember(context) { MusicDatabaseProvider.get(context) }
@@ -1733,17 +1743,6 @@ private fun rememberCoverRotation(enabled: Boolean): androidx.compose.runtime.St
         ),
         label = "cover angle",
     )
-}
-
-private fun dominantColor(bitmap: android.graphics.Bitmap): Int {
-    val stepX = (bitmap.width / 12).coerceAtLeast(1)
-    val stepY = (bitmap.height / 12).coerceAtLeast(1)
-    var red = 0L; var green = 0L; var blue = 0L; var count = 0L
-    for (x in 0 until bitmap.width step stepX) for (y in 0 until bitmap.height step stepY) {
-        val pixel = bitmap.getPixel(x, y)
-        red += android.graphics.Color.red(pixel); green += android.graphics.Color.green(pixel); blue += android.graphics.Color.blue(pixel); count++
-    }
-    return android.graphics.Color.rgb((red / count).toInt(), (green / count).toInt(), (blue / count).toInt())
 }
 
 /** Small process-local cache: prevents MiniPlayer/NowPlaying from rereading the same cover on every recomposition. */

@@ -46,6 +46,8 @@ private const val QUEUE_COLUMNS = "SELECT tracks.id, tracks.uri, tracks.title, t
 
 data class LibraryGroup(val groupKey: String?, val count: Int, val artworkId: Long?, val albumId: Long?, val title: String?, val subtitle: String?)
 
+data class AutoPlaylistSummary(val groupKey: String, val count: Int, val artworkId: Long?)
+
 private const val GROUP_KEY = "CASE :kind WHEN 'album' THEN CAST(tracks.albumId AS TEXT) WHEN 'artist' THEN NULLIF(TRIM(COALESCE(tracks.artistName, tracks.albumArtist), char(9) || char(10) || char(13) || ' '), '') WHEN 'genre' THEN NULLIF(TRIM(tracks.genre, char(9) || char(10) || char(13) || ' '), '') WHEN 'year' THEN CAST(tracks.year AS TEXT) ELSE tracks.folder END"
 
 @Dao
@@ -182,6 +184,9 @@ interface TrackDao {
 
     @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE")
     fun observeFavorites(): Flow<List<TrackEntity>>
+
+    @Query("SELECT 'favorites' AS groupKey, COUNT(*) AS count, MIN(artworkId) AS artworkId FROM library_tracks AS tracks WHERE isFavorite = 1 UNION ALL SELECT qualityCategory, COUNT(*), MIN(artworkId) FROM library_tracks AS tracks GROUP BY qualityCategory")
+    fun observeAutoPlaylistSummaries(): Flow<List<AutoPlaylistSummary>>
 
     @Query("SELECT * FROM library_tracks AS tracks WHERE qualityCategory = :quality ORDER BY title COLLATE NOCASE")
     fun observeByQuality(quality: String): Flow<List<TrackEntity>>

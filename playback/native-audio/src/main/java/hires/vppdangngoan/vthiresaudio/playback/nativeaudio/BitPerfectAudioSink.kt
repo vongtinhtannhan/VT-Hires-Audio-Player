@@ -111,7 +111,7 @@ internal class BitPerfectAudioSink(
         if (active.underrunCount > 0) return failWrite("USB AudioTrack underrun; Strict đã dừng", current)
         val frameBytes = UsbPcmPolicy.bytesPerSample(current.pcmEncoding) * current.channelCount
         if (buffer.remaining() % frameBytes != 0) return failWrite("PCM buffer không đủ nguyên frame", current)
-        if (baseUs == C.TIME_UNSET) baseUs = presentationTimeUs
+        if (baseUs == C.TIME_UNSET) baseUs = rebasedStartUs(presentationTimeUs, submittedFrames, current.sampleRate)
         val writeBuffer: ByteBuffer
         if (outputEncoding != current.pcmEncoding) {
             if (packed == null) {
@@ -296,6 +296,10 @@ internal class BitPerfectAudioSink(
     }
     private fun closeAfterFailure() { close() }
 }
+
+/** The clock adds every played frame to this base, so a later buffer must discount those already submitted. */
+internal fun rebasedStartUs(presentationTimeUs: Long, submittedFrames: Long, sampleRate: Int): Long =
+    presentationTimeUs - submittedFrames * 1_000_000L / sampleRate
 
 @TargetApi(34)
 private class MixerLease(
