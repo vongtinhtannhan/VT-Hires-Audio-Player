@@ -13,6 +13,8 @@ object DiagnosticLog {
     private const val KEY = "events"
     private const val MAX_CHARS = 12_000
     private const val MAX_ENTRIES = 80
+    // Coalesces bursts into one SharedPreferences rewrite; read() always sees the in-memory list.
+    private const val PERSIST_DELAY_MS = 2_000L
     private val worker = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "diagnostic-log").apply { isDaemon = true }
     }
@@ -45,7 +47,7 @@ object DiagnosticLog {
                             persistenceScheduled = false
                             persist(app)
                         }
-                    }, 100, TimeUnit.MILLISECONDS)
+                    }, PERSIST_DELAY_MS, TimeUnit.MILLISECONDS)
                 }
             } finally { queued.decrementAndGet() }
         }
@@ -82,10 +84,16 @@ object DiagnosticLog {
         return result.map { it.take(MAX_CHARS) }
     }
 
+    // Compiled once: sanitize runs for every log line, including the player's chatty events.
+    private val URL_PATTERN = Regex("(?i)https?://[^\\s]+")
+    private val SCHEME_PATTERN = Regex("(?i)\\b(Bearer|Basic)\\s+[^\\s,;]+")
+    private val AUTH_PATTERN = Regex("(?i)\\bauthorization[\\\"']?\\s*[:=][^\\r\\n]*")
+    private val SECRET_PATTERN = Regex("(?i)\\b(password|passwd|token|secret|api[_-]?key)[\\\"']?\\s*[:=]\\s*(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;]+)")
+
     internal fun sanitize(value: String): String = value
-        .replace(Regex("(?i)https?://[^\\s]+"), "[url]")
-        .replace(Regex("(?i)\\b(Bearer|Basic)\\s+[^\\s,;]+"), "$1 [redacted]")
-        .replace(Regex("(?i)\\bauthorization[\\\"']?\\s*[:=][^\\r\\n]*"), "authorization=[redacted]")
-        .replace(Regex("(?i)\\b(password|passwd|token|secret|api[_-]?key)[\\\"']?\\s*[:=]\\s*(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;]+)"), "$1=[redacted]")
+        .replace(URL_PATTERN, "[url]")
+        .replace(SCHEME_PATTERN, "$1 [redacted]")
+        .replace(AUTH_PATTERN, "authorization=[redacted]")
+        .replace(SECRET_PATTERN, "$1=[redacted]")
         .replace('\n', ' ').replace('\r', ' ')
 }

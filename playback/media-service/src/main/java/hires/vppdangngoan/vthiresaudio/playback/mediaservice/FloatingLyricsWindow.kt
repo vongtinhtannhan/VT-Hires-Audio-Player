@@ -180,8 +180,10 @@ internal data class FloatingLyricLine(val timeMs: Long?, val text: String)
 internal object FloatingLyricsText {
     private val stamp = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
     private val metadata = Regex("^\\[[a-zA-Z]+:.*]$")
+    /** Enhanced LRC per-word tags carry no text of their own. */
+    private val wordTag = Regex("<\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>")
     fun parse(source: String): List<FloatingLyricLine> = source.lineSequence().flatMap { line ->
-        val text = line.replace(stamp, "").trim()
+        val text = line.replace(stamp, "").replace(wordTag, "").trim()
         val times = stamp.findAll(line).toList()
         when {
             text.isBlank() || (times.isEmpty() && metadata.matches(text)) -> emptySequence()

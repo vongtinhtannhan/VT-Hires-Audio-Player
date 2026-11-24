@@ -6,6 +6,7 @@ android {
     namespace = "hires.vppdangngoan.vthiresaudio.source.navidrome"; compileSdk = 35; defaultConfig { minSdk = 25 } }
 
 dependencies {
+    implementation(project(":core:common"))
     implementation(project(":core:database"))
     implementation(libs.androidx.room.runtime)
     implementation(project(":core:model"))

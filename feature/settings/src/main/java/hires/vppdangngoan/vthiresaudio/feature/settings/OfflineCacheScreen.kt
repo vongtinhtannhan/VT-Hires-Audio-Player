@@ -73,9 +73,9 @@ fun OfflineCacheScreen(modifier: Modifier = Modifier) {
     }
     val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) runStorageTask {
-            val json = UserDataBackup.export(context)
-            withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) } ?: error("Cannot open backup file") }
-            "Sao lưu dữ liệu thành công"
+            val backup = UserDataBackup.export(context)
+            withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(backup.json) } ?: error("Cannot open backup file") }
+            if (backup.lyricsOmitted) "Sao lưu thành công, nhưng không gồm lời bài hát vì dữ liệu quá lớn" else "Sao lưu dữ liệu thành công"
         }
     }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

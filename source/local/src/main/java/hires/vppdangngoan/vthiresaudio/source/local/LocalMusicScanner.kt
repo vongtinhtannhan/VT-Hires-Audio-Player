@@ -63,42 +63,29 @@ class LocalMusicScanner(
                 onFailed = onFailed,
             )
         }
-        val root = if (treeUri.scheme == "file") {
-            val path = treeUri.path
-            if (path != null) DocumentFile.fromFile(java.io.File(path)) else null
-        } else {
-            DocumentFile.fromTreeUri(context, treeUri)
-        }
-            ?: return ScanResult(0, 0, 0, 1)
+        val rootNode = rootNode(treeUri) ?: return ScanResult(0, 0, 0, 1)
         var skipped = 0
         val failed = AtomicInteger(0)
-        val existingUris = mutableSetOf<String>()
-        val files = mutableListOf<DocumentFile>()
-        val directoryEntries = mutableMapOf<String, List<DocumentFile>>()
+        val files = mutableListOf<ScanNode>()
+        val directoryEntries = mutableMapOf<String, List<ScanNode>>()
         val directoryFingerprints = mutableMapOf<String, String?>()
-        fun visit(directory: DocumentFile) {
-            check(directory.exists() && directory.isDirectory && directory.canRead()) { "Cannot read scan directory: ${directory.uri}" }
-            val expectedCount = if (directory.uri.scheme == "content") {
-                val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
-                    directory.uri, android.provider.DocumentsContract.getDocumentId(directory.uri))
-                context.contentResolver.query(childrenUri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
-                    ?.use { it.count } ?: error("Directory listing unavailable: ${directory.uri}")
-            } else null
-            val children = directory.listFiles().toList()
-            check(expectedCount == null || expectedCount == children.size) { "Incomplete directory listing: ${directory.uri}" }
-            directoryEntries[directory.uri.toString()] = children
-            val sidecars = children.filter { it.name?.lowercase(Locale.ROOT)?.let { name -> name.endsWith(".lrc") || name in folderCoverNames() } == true }
-            directoryFingerprints[directory.uri.toString()] = if (sidecars.any { it.lastModified() <= 0 }) null else java.security.MessageDigest.getInstance("SHA-256").digest(sidecars.sortedBy { it.name }.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-            for (file in children) {
-                if (file.isDirectory) {
-                    if (file.name in ignoredDirectoryNames) skipped++ else visit(file)
-                } else if (file.isFile && file.name.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT) in supportedExtensions) {
-                    existingUris += file.uri.toString()
-                    files += file
+        // Listing runs on IO and costs one provider query per directory, not several per file.
+        withContext(Dispatchers.IO) {
+            fun visit(directory: ScanNode) {
+                val children = listChildren(directory)
+                directoryEntries[directory.key] = children
+                val sidecars = children.filter { it.name?.lowercase(Locale.ROOT)?.let { name -> name.endsWith(".lrc") || name in folderCoverNames() } == true }
+                directoryFingerprints[directory.key] = if (sidecars.any { it.lastModified <= 0 }) null else java.security.MessageDigest.getInstance("SHA-256").digest(sidecars.sortedBy { it.name }.joinToString("|") { "${it.name}:${it.size}:${it.lastModified}" }.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+                for (file in children) {
+                    if (file.isDirectory) {
+                        if (file.name in ignoredDirectoryNames) skipped++ else visit(file)
+                    } else if (file.name.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT) in supportedExtensions) {
+                        files += file
+                    }
                 }
             }
+            visit(rootNode)
         }
-        visit(root)
         val scanned = AtomicInteger(0)
         val imported = AtomicInteger(0)
         // MediaMetadataRetriever/MediaExtractor are native components. Several
@@ -111,28 +98,95 @@ class LocalMusicScanner(
                 // Process bounded batches. Creating one coroutine per file made large
                 // car libraries exhaust the head unit memory and kill the app process.
                 files.chunked(if (slowMode) 16 else 64).forEach { batch ->
+                val readBefore = imported.get() + failed.get()
                 batch.map { file -> async {
                 semaphore.withPermit {
                     while (isPaused()) delay(400)
-                    if (slowMode) delay(20)
                     onCurrentFile(file.name ?: file.uri.lastPathSegment.orEmpty())
-                    val fingerprint = directoryFingerprints[file.parentFile?.uri?.toString()]
-                    if (shouldSkip(file.uri.toString(), file.length(), file.lastModified(), fingerprint)) {
+                    val fingerprint = directoryFingerprints[file.parentKey]
+                    if (shouldSkip(file.uri.toString(), file.size, file.lastModified, fingerprint)) {
                         val current = scanned.incrementAndGet()
                         if (current % 8 == 0 || current == files.size) onProgress(current, imported.get())
                         return@withPermit
                     }
-                        runCatching { readTrack(file, sourceId, file.length(), file.lastModified(), directoryEntries[file.parentFile?.uri?.toString()].orEmpty(), generation, onArtwork, onLyrics, onArtist, onAlbum) }
+                        runCatching { readTrack(file, sourceId, directoryEntries[file.parentKey].orEmpty(), generation, onArtwork, onLyrics, onArtist, onAlbum) }
                             .onSuccess { track -> onTrack(track.copy(sidecarFingerprint = fingerprint)); imported.incrementAndGet() }
                             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed.incrementAndGet(); onFailed(file.uri.toString()) }
                         val current = scanned.incrementAndGet()
                         if (current % 8 == 0 || current == files.size) onProgress(current, imported.get())
                     }
                 } }.awaitAll()
+                // Slow mode rests between batches that actually read files; an unchanged
+                // library is skipped without sleeping.
+                if (slowMode && imported.get() + failed.get() != readBefore) delay(SLOW_MODE_BATCH_PAUSE_MS)
                 }
             }
         }
         return ScanResult(scanned.get(), imported.get(), skipped, failed.get())
+    }
+
+    /** One file or directory as reported by the provider, with the facts the scan needs. */
+    internal class ScanNode(
+        val uri: Uri,
+        val name: String?,
+        val isDirectory: Boolean,
+        val size: Long,
+        val lastModified: Long,
+        /** [key] of the containing directory, and its name (the track's folder). */
+        val parentKey: String?,
+        val parentName: String?,
+    ) { val key: String get() = uri.toString() }
+
+    private fun rootNode(treeUri: Uri): ScanNode? {
+        if (treeUri.scheme == "file") {
+            val path = treeUri.path ?: return null
+            val dir = java.io.File(path)
+            return ScanNode(Uri.fromFile(dir), dir.name, true, 0L, 0L, null, null)
+        }
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return null
+        check(root.exists() && root.isDirectory && root.canRead()) { "Cannot read scan directory: ${root.uri}" }
+        return ScanNode(root.uri, root.name, true, 0L, 0L, null, null)
+    }
+
+    /** All children in a single ContentResolver query (or one File listing), never per-file lookups. */
+    private fun listChildren(directory: ScanNode): List<ScanNode> {
+        if (directory.uri.scheme == "file") {
+            val dir = java.io.File(requireNotNull(directory.uri.path))
+            check(dir.isDirectory && dir.canRead()) { "Cannot read scan directory: ${dir.path}" }
+            val children = dir.listFiles() ?: error("Directory listing unavailable: ${dir.path}")
+            return children.map { ScanNode(Uri.fromFile(it), it.name, it.isDirectory, it.length(), it.lastModified(), directory.key, directory.name) }
+        }
+        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+            directory.uri, android.provider.DocumentsContract.getDocumentId(directory.uri))
+        val projection = arrayOf(
+            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+            android.provider.DocumentsContract.Document.COLUMN_SIZE,
+            android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        val result = ArrayList<ScanNode>()
+        val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
+            ?: error("Directory listing unavailable: ${directory.uri}")
+        cursor.use {
+            while (it.moveToNext()) {
+                val id = it.getString(0) ?: continue
+                val mime = if (it.isNull(2)) "" else it.getString(2)
+                val isDirectory = mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+                // Same rule as DocumentFile.isFile: a document without a type is not a file.
+                if (!isDirectory && mime.isEmpty()) continue
+                result += ScanNode(
+                    uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(directory.uri, id),
+                    name = if (it.isNull(1)) null else it.getString(1),
+                    isDirectory = isDirectory,
+                    size = if (it.isNull(3)) 0L else it.getLong(3),
+                    lastModified = if (it.isNull(4)) 0L else it.getLong(4),
+                    parentKey = directory.key,
+                    parentName = directory.name,
+                )
+            }
+        }
+        return result
     }
 
     private data class MediaStoreCandidate(
@@ -208,10 +262,10 @@ class LocalMusicScanner(
         val semaphore = Semaphore(permits = parallelism.coerceIn(1, 4))
         coroutineScope {
             candidates.chunked(if (slowMode) 16 else 64).forEach { batch ->
+                val readBefore = imported.get() + failed.get()
                 batch.map { candidate -> async {
                     semaphore.withPermit {
                         while (isPaused()) delay(400)
-                        if (slowMode) delay(20)
                         onCurrentFile(candidate.name)
                         if (!shouldSkip(candidate.uri.toString(), candidate.size, candidate.modifiedAt, "mediastore")) {
                             runCatching {
@@ -225,6 +279,7 @@ class LocalMusicScanner(
                         if (current % 8 == 0 || current == candidates.size) onProgress(current, imported.get())
                     }
                 } }.awaitAll()
+                if (slowMode && imported.get() + failed.get() != readBefore) delay(SLOW_MODE_BATCH_PAUSE_MS)
             }
         }
         ScanResult(scanned.get(), imported.get(), 0, failed.get())
@@ -315,8 +370,10 @@ class LocalMusicScanner(
         return context.contentResolver.openInputStream(uri)?.use { it.readBoundedBytes(MAX_ARTWORK_BYTES) }
     }
 
-    private suspend fun readTrack(file: DocumentFile, sourceId: Long, fileSize: Long, modifiedAt: Long, siblings: List<DocumentFile>, generation: Long, onArtwork: suspend (String, ByteArray, String?) -> Long?, onLyrics: suspend (String, String) -> Long?, onArtist: suspend (String) -> Long?, onAlbum: suspend (String, Long?, Int?) -> Long?): TrackEntity {
+    private suspend fun readTrack(file: ScanNode, sourceId: Long, siblings: List<ScanNode>, generation: Long, onArtwork: suspend (String, ByteArray, String?) -> Long?, onLyrics: suspend (String, String) -> Long?, onArtist: suspend (String) -> Long?, onAlbum: suspend (String, Long?, Int?) -> Long?): TrackEntity {
         val uri = file.uri
+        val fileSize = file.size
+        val modifiedAt = file.lastModified
         val retriever = MediaMetadataRetriever()
         return try {
             val tags = hires.vppdangngoan.vthiresaudio.core.common.Id3TextReader.read(context, uri)
@@ -369,7 +426,7 @@ class LocalMusicScanner(
                 modifiedAt = modifiedAt,
                 scanGeneration = generation,
                 metadataVersion = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.VERSION,
-                folder = file.parentFile?.name,
+                folder = file.parentName,
                 qualityCategory = computeQualityCategory(
                     codec = hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel(uri.lastPathSegment.orEmpty().substringAfterLast('.', "audio"), audioFormat?.getStringOrNull(MediaFormat.KEY_MIME)),
                     bitDepth = audioFormat?.getIntegerOrNull("bits-per-sample")
@@ -399,12 +456,14 @@ class LocalMusicScanner(
         }
     }.getOrNull()
 
-    private fun findFolderCover(siblings: List<DocumentFile>): ByteArray? {
+    private fun findFolderCover(siblings: List<ScanNode>): ByteArray? {
         val names = folderCoverNames()
-        return siblings.firstOrNull { it.isFile && it.name?.lowercase(Locale.ROOT) in names }?.let { context.contentResolver.openInputStream(it.uri)?.use { stream -> stream.readBoundedBytes(MAX_ARTWORK_BYTES) } }
+        return siblings.firstOrNull { !it.isDirectory && it.name?.lowercase(Locale.ROOT) in names }?.let { context.contentResolver.openInputStream(it.uri)?.use { stream -> stream.readBoundedBytes(MAX_ARTWORK_BYTES) } }
     }
 
-    private fun folderCoverNames() = setOf(
+    private fun folderCoverNames(): Set<String> = FOLDER_COVER_NAMES
+
+    private val FOLDER_COVER_NAMES = setOf(
         "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
         "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
         "front.jpg", "front.jpeg", "front.png", "front.webp",
@@ -414,10 +473,10 @@ class LocalMusicScanner(
         "poster.jpg", "poster.png",
     )
 
-    private suspend fun findSidecarLyrics(file: DocumentFile, siblings: List<DocumentFile>): String? {
+    private suspend fun findSidecarLyrics(file: ScanNode, siblings: List<ScanNode>): String? {
         val baseName = file.name.orEmpty().substringBeforeLast('.', file.name.orEmpty())
         val lyricFile = siblings.firstOrNull {
-            it.isFile && it.name?.substringBeforeLast('.', "")?.equals(baseName, ignoreCase = true) == true && it.name?.substringAfterLast('.', "")?.equals("lrc", ignoreCase = true) == true
+            !it.isDirectory && it.name?.substringBeforeLast('.', "")?.equals(baseName, ignoreCase = true) == true && it.name?.substringAfterLast('.', "")?.equals("lrc", ignoreCase = true) == true
         } ?: return null
         return try {
             context.contentResolver.openInputStream(lyricFile.uri)?.let { hires.vppdangngoan.vthiresaudio.core.common.BoundedLyricsReader.read(it) }
@@ -450,6 +509,7 @@ class LocalMusicScanner(
         private const val MEDIASTORE_SCHEME = "mediastore"
         private const val MAX_ARTWORK_BYTES = 32 * 1024 * 1024
         private const val MAX_LYRICS_CHARS = 1_000_000
+        private const val SLOW_MODE_BATCH_PAUSE_MS = 25L
         val DEFAULT_EXTENSIONS = hires.vppdangngoan.vthiresaudio.core.model.PLAYABLE_AUDIO_EXTENSIONS
         
         fun computeQualityCategory(codec: String?, bitDepth: Int?, sampleRate: Int?, bitrate: Int?): String {

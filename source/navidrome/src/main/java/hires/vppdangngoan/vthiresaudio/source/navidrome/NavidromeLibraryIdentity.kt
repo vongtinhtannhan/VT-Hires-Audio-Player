@@ -39,13 +39,8 @@ suspend fun bindNavidromeSource(context: Context, database: MusicDatabase, serve
             aliasEditor.putString(old, if (previous == null || previous == canonical) canonical else "")
         }
         aliasEditor.commit()
-        val prefs = context.getSharedPreferences("playback_state", Context.MODE_PRIVATE)
-        prefs.getString("queue", null)?.let { encoded ->
-            val queue = encoded.split('|').joinToString("|") { value ->
-                val uri = runCatching { String(Base64.decode(value, Base64.NO_WRAP), Charsets.UTF_8) }.getOrNull()
-                replacements[uri]?.let { Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) } ?: value
-            }
-            prefs.edit().putString("queue", queue).apply()
+        hires.vppdangngoan.vthiresaudio.core.common.SavedQueueStore.read(context)?.let { saved ->
+            hires.vppdangngoan.vthiresaudio.core.common.SavedQueueStore.write(context, saved.map { replacements[it] ?: it })
         }
     }
     sourceId

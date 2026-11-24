@@ -43,15 +43,27 @@ internal suspend fun resolvePlaybackDataUri(context: Context, uri: String): Stri
     return uri
 }
 
-private val playbackSmbContext: jcifs.CIFSContext by lazy {
-    val properties = java.util.Properties().apply {
-        setProperty("jcifs.smb.client.connTimeout", "10000")
-        setProperty("jcifs.smb.client.responseTimeout", "15000")
-        setProperty("jcifs.smb.client.soTimeout", "15000")
-        setProperty("jcifs.smb.client.maxRequestRetries", "1")
+@Volatile private var cachedSmbContext: Pair<Boolean, jcifs.CIFSContext>? = null
+
+/** One shared context per SMB1 policy, rebuilt when the user changes that setting. */
+private fun playbackSmbContext(context: Context): jcifs.CIFSContext {
+    val allowLegacy = hires.vppdangngoan.vthiresaudio.core.common.SmbClientConfig.allowLegacy(context)
+    cachedSmbContext?.takeIf { it.first == allowLegacy }?.let { return it.second }
+    return synchronized(PlaybackSourceResolverLock) {
+        cachedSmbContext?.takeIf { it.first == allowLegacy }?.second ?: run {
+            val properties = java.util.Properties().apply {
+                setProperty("jcifs.smb.client.connTimeout", "10000")
+                setProperty("jcifs.smb.client.responseTimeout", "15000")
+                setProperty("jcifs.smb.client.soTimeout", "15000")
+                setProperty("jcifs.smb.client.maxRequestRetries", "1")
+                hires.vppdangngoan.vthiresaudio.core.common.SmbClientConfig.securityProperties(allowLegacy).forEach { (key, value) -> setProperty(key, value) }
+            }
+            jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(properties)).also { cachedSmbContext = allowLegacy to it }
+        }
     }
-    jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(properties))
 }
+
+private object PlaybackSourceResolverLock
 
 internal fun smbRemoteFile(context: Context, uri: String): SmbFile {
     val sourceId = requireNotNull(uri.removePrefix("smb://").substringBefore('/').toLongOrNull())
@@ -64,33 +76,10 @@ internal fun smbRemoteFile(context: Context, uri: String): SmbFile {
     val username = prefs.getString(prefix + "username", "").orEmpty()
     val domain = prefs.getString(prefix + "domain", "").orEmpty()
     require(server.isNotBlank() && share.isNotBlank()) { "Missing SMB source" }
-    val password = decryptRemotePassword(context, sourceId, prefs.getString(prefix + "password", null))
-    val auth = playbackSmbContext.withCredentials(NtlmPasswordAuthenticator(domain, username, password))
+    val password = hires.vppdangngoan.vthiresaudio.core.common.RemoteSecretCodec.decrypt(context, sourceId, prefs.getString(prefix + "password", null))
+    val auth = playbackSmbContext(context).withCredentials(NtlmPasswordAuthenticator(domain, username, password))
     val remoteUrl = smbPlaybackUrl(server, share, root, path)
     return SmbFile(remoteUrl, auth)
-}
-
-private fun decryptRemotePassword(context: Context, id: Long, value: String?): String = runCatching {
-    if (value.isNullOrBlank()) return ""
-    val encoded = value.removePrefix("ks:").removePrefix("sw:")
-    val bytes = Base64.decode(encoded, Base64.NO_WRAP)
-    val key = if (value.startsWith("sw:")) softwareKey(context) else {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        keyStore.getKey("hires_remote_$id", null) ?: return ""
-    }
-    Cipher.getInstance("AES/GCM/NoPadding").apply {
-        init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
-    }.doFinal(bytes, 12, bytes.size - 12).toString(Charsets.UTF_8)
-}.getOrDefault("")
-
-private fun softwareKey(context: Context): javax.crypto.SecretKey {
-    val file = File(context.noBackupFilesDir, "remote-source.key")
-    val bytes = if (file.exists() && file.length() == 32L) file.readBytes() else ByteArray(32).also {
-        SecureRandom().nextBytes(it)
-        file.parentFile?.mkdirs()
-        file.writeBytes(it)
-    }
-    return SecretKeySpec(bytes, "AES")
 }
 
 private fun smartCachedFile(context: Context, uri: String): java.io.File? {

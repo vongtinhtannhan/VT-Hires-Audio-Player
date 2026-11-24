@@ -26,6 +26,13 @@ class RoomTrackRepository(private val dao: TrackDao) : TrackRepository {
     override suspend fun delete(trackId: Long) { dao.deleteById(trackId) }
     override suspend fun removeMissingFromSource(sourceId: Long, existingUris: Collection<String>) {
         if (existingUris.isEmpty()) dao.deleteAllForSource(sourceId)
-        else dao.deleteMissingForSource(sourceId, existingUris.toList())
+        else {
+            // Marker rows instead of NOT IN (:uris): SQLite caps bound variables per statement.
+            val generation = System.currentTimeMillis()
+            dao.clearSeen(sourceId)
+            existingUris.chunked(500).forEach { chunk -> dao.recordSeenBatch(chunk.map { ScanSeenEntity(sourceId, it, generation) }) }
+            dao.deleteNotSeen(sourceId, generation)
+            dao.clearSeen(sourceId)
+        }
     }
 }

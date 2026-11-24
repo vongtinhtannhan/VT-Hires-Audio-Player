@@ -59,6 +59,12 @@ class MetadataMigrationTest {
         }
         val migrated = helper.writableDatabase
         MIGRATION_12_13.migrate(migrated)
+        // The v12 schema still has the FTS table and its triggers; 13→14 must remove them.
+        MIGRATION_13_14.migrate(migrated)
+        MIGRATION_14_15.migrate(migrated)
+        migrated.query("SELECT COUNT(*) FROM sqlite_master WHERE name = 'tracks_fts' OR name LIKE 'room_fts_content_sync_tracks_fts%'").use { c ->
+            assertTrue(c.moveToFirst()); assertEquals(0, c.getInt(0))
+        }
         val expected = Room.inMemoryDatabaseBuilder(context, MusicDatabase::class.java).build()
         try {
             for (table in listOf("tracks", "artists", "albums", "playlists", "playlist_tracks", "playback_history")) {

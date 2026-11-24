@@ -283,6 +283,8 @@ class UsbExclusiveRenderersFactory(
     private val hiFiEnabled: () -> Boolean = enabled,
     private val strict: () -> Boolean = { false },
     private val onPcmState: (UsbPcmState) -> Unit = {},
+    /** Equalizer for the regular (non bit-perfect) sink; the bit-perfect paths never see it. */
+    private val equalizer: PcmEqualizer? = null,
 ) : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
     private var sourceFormat: Format? = null
     private var codecSourceFormat: Format? = null
@@ -333,7 +335,7 @@ class UsbExclusiveRenderersFactory(
                 }, android.os.Handler(android.os.Looper.getMainLooper()))
                 track
             }
-        val fallback = fallbackBuilder.build()
+        val fallback = fallbackBuilder.build().let { sink -> equalizer?.let { EqualizerAudioSink(sink, it) } ?: sink }
         val beta = ExclusivePcmAudioSink(context, fallback, enabled, onStatus)
         return BitPerfectAudioSink(context, beta, strict, { sourceFormat }, onPcmState, hiFiEnabled, { codecSourceFormat })
     }

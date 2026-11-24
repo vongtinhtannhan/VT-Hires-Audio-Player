@@ -8,30 +8,21 @@ import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 import androidx.paging.PagingSource
 
-private const val FILTERED_SONGS = " FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) AND (:quality = 'all' OR LOWER(tracks.qualityCategory) = LOWER(:quality)) AND (:query = '' OR tracks.title GLOB :queryPattern OR tracks.albumArtist GLOB :queryPattern OR tracks.artistName GLOB :queryPattern OR tracks.genre GLOB :queryPattern OR CAST(tracks.year AS TEXT) GLOB :queryPattern)"
-private const val SONG_ORDER = " ORDER BY tracks.title COLLATE NOCASE, tracks.id"
+private const val FILTERED_SONGS = " FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) AND (:quality = 'all' OR LOWER(tracks.qualityCategory) = LOWER(:quality)) AND (:query = '' OR tracks.searchKey GLOB :queryPattern)"
+private const val SONG_ORDER = " ORDER BY tracks.titleSort, tracks.id"
 
 
-/** SQLite LOWER/NOCASE folds only ASCII. GLOB classes preserve Vietnamese case
- * matching and escape user wildcards without loading TrackEntity rows in the UI. */
+/** Pattern for `searchKey GLOB`. The key is lower case with diacritics removed (SQLite's own
+ * case folding is ASCII only), so the query gets the same treatment; user wildcards are escaped. */
 fun literalSearchGlob(query: String): String = buildString {
     append('*')
-    hires.vppdangngoan.vthiresaudio.core.model.MetadataText.nfc(query).forEach { char ->
+    hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(query).forEach { char ->
         when (char) {
             '*' -> append("[*]")
             '?' -> append("[?]")
             '[' -> append("[[]")
             ']' -> append("[]]")
-            else -> {
-                val variants = when (char.uppercaseChar().lowercaseChar()) {
-                    'i' -> "iIİı"
-                    'k' -> "kKK"
-                    's' -> "sSſ"
-                    'σ' -> "σΣς"
-                    else -> listOf(char, char.uppercaseChar(), char.lowercaseChar()).distinct().joinToString("")
-                }
-                if (variants.length == 1) append(char) else append('[').append(variants).append(']')
-            }
+            else -> append(char)
         }
     }
     append('*')
@@ -55,7 +46,7 @@ interface TrackDao {
     @Query(QUEUE_COLUMNS + FILTERED_SONGS + SONG_ORDER)
     suspend fun queueSnapshot(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<QueueTrack>
 
-    @Query("SELECT tracks.*" + FILTERED_SONGS + " AND (:uri = '' OR tracks.uri = :uri) ORDER BY CASE WHEN :shuffle THEN RANDOM() END, tracks.title COLLATE NOCASE, tracks.id LIMIT 1")
+    @Query("SELECT tracks.*" + FILTERED_SONGS + " AND (:uri = '' OR tracks.uri = :uri) ORDER BY CASE WHEN :shuffle THEN RANDOM() END, tracks.titleSort, tracks.id LIMIT 1")
     suspend fun queueStart(sourceType: String, quality: String, query: String, uri: String, shuffle: Boolean, queryPattern: String = literalSearchGlob(query)): TrackEntity?
 
     @Query("SELECT " + GROUP_KEY + " AS groupKey, COUNT(*) AS count, MIN(tracks.artworkId) AS artworkId, CASE WHEN :kind = 'album' THEN tracks.albumId ELSE NULL END AS albumId, CASE WHEN :kind = 'album' THEN (SELECT title FROM albums WHERE id = tracks.albumId) ELSE NULL END AS title, MIN(tracks.albumArtist) AS subtitle" + FILTERED_SONGS + " AND (:kind != 'album' OR tracks.albumId IS NOT NULL) GROUP BY " + GROUP_KEY + " ORDER BY CASE WHEN :kind = 'year' THEN -CAST(" + GROUP_KEY + " AS INTEGER) END, COALESCE(title, groupKey) COLLATE NOCASE")
@@ -76,10 +67,15 @@ interface TrackDao {
     @Query("UPDATE library_exclusions SET `key` = :newUri WHERE sourceId = :sourceId AND kind = 'track' AND `key` = :oldUri")
     suspend fun migrateExclusionUri(sourceId: Long, oldUri: String, newUri: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertScannedTrack(track: TrackEntity): Long
+    suspend fun insertTrackRow(track: TrackEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertScannedTracks(tracks: List<TrackEntity>)
+    suspend fun insertTrackRows(tracks: List<TrackEntity>)
+
+    /** Always stores fresh sort/search keys, whoever builds the entity. */
+    suspend fun insertScannedTrack(track: TrackEntity): Long = insertTrackRow(track.withSortKeys())
+
+    suspend fun insertScannedTracks(tracks: List<TrackEntity>) = insertTrackRows(tracks.map { it.withSortKeys() })
 
     @Query("SELECT * FROM library_exclusions WHERE sourceId IN (:sourceIds)")
     suspend fun exclusionRules(sourceIds: List<Long>): List<LibraryExclusionEntity>
@@ -92,7 +88,7 @@ interface TrackDao {
         val excluded = exclusionRules(listOf(track.sourceId)).any { it.matches(track) }
         val previous = findBySourceUri(track.sourceId, track.uri)
         val preserved = if (excluded && previous != null) track.preservingUserData(previous) else track
-        return insertScannedTrack(preserved.normalizedMetadata(previous).copy(folder = libraryFolderKey(track), isExcluded = excluded))
+        return insertTrackRow(preserved.normalizedMetadata(previous).copy(folder = libraryFolderKey(track), isExcluded = excluded))
     }
 
     @Transaction
@@ -102,7 +98,7 @@ interface TrackDao {
             .flatMap { exclusionRules(it) }.groupBy { it.sourceId }
         val previous = tracks.map { it.uri }.distinct().chunked(500).flatMap { findIncludingExcluded(it) }
             .associateBy { it.sourceId to it.uri }
-        insertScannedTracks(tracks.map { track ->
+        insertTrackRows(tracks.map { track ->
             val hidden = rules[track.sourceId].orEmpty().any { it.matches(track) }
             val old = previous[track.sourceId to track.uri]
             val preserved = if (hidden && old != null) track.preservingUserData(old) else track
@@ -119,7 +115,7 @@ interface TrackDao {
     @Query("DELETE FROM tracks WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    @Query("SELECT * FROM library_tracks AS tracks ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks ORDER BY titleSort")
     fun observeAll(): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM library_tracks AS tracks WHERE albumId = :albumId ORDER BY discNumber, trackNumber, title")
@@ -131,38 +127,43 @@ interface TrackDao {
     @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN albums ON albums.id = tracks.albumId WHERE albums.title = :title ORDER BY tracks.discNumber, tracks.trackNumber, tracks.title")
     fun observeByAlbumTitle(title: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE trim(COALESCE(artistName, albumArtist), char(9) || char(10) || char(13) || ' ') = :artist ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE trim(COALESCE(artistName, albumArtist), char(9) || char(10) || char(13) || ' ') = :artist ORDER BY titleSort")
     fun observeByArtist(artist: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE COALESCE(artistName, albumArtist) IS NULL OR trim(COALESCE(artistName, albumArtist), char(9) || char(10) || char(13) || ' ') = '' OR COALESCE(artistName, albumArtist) = :label ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE COALESCE(artistName, albumArtist) IS NULL OR trim(COALESCE(artistName, albumArtist), char(9) || char(10) || char(13) || ' ') = '' OR COALESCE(artistName, albumArtist) = :label ORDER BY titleSort")
     fun observeUnknownArtist(label: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE trim(genre, char(9) || char(10) || char(13) || ' ') = :genre ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE trim(genre, char(9) || char(10) || char(13) || ' ') = :genre ORDER BY titleSort")
     fun observeByGenre(genre: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE genre IS NULL OR trim(genre, char(9) || char(10) || char(13) || ' ') = '' OR genre = :label ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE genre IS NULL OR trim(genre, char(9) || char(10) || char(13) || ' ') = '' OR genre = :label ORDER BY titleSort")
     fun observeUnknownGenre(label: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE year = :year ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE year = :year ORDER BY titleSort")
     fun observeByYear(year: Int): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE year IS NULL ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE year IS NULL ORDER BY titleSort")
     fun observeUnknownYear(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE folder = :folder ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE folder = :folder ORDER BY titleSort")
     fun observeByFolder(folder: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE title LIKE '%' || :query || '%' ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE title LIKE '%' || :query || '%' ORDER BY titleSort")
     fun search(query: String): Flow<List<TrackEntity>>
 
     @Query("DELETE FROM tracks WHERE sourceId = :sourceId")
     suspend fun deleteAllForSource(sourceId: Long)
 
-    @Query("DELETE FROM tracks WHERE sourceId = :sourceId AND uri NOT IN (:uris)")
-    suspend fun deleteMissingForSource(sourceId: Long, uris: List<String>)
-
     @Query("SELECT * FROM tracks WHERE sourceId = :sourceId AND uri = :uri LIMIT 1")
     suspend fun findBySourceUri(sourceId: Long, uri: String): TrackEntity?
+
+    /** What a rescan needs to decide "unchanged", for every track of a source in one query. */
+    @Query("SELECT uri, fileSize, modifiedAt, sidecarFingerprint, metadataVersion, title, artworkId FROM tracks WHERE sourceId = :sourceId")
+    suspend fun scanSnapshot(sourceId: Long): List<ScanSnapshotRow>
+
+    /** Visible tracks with a known duration; [DuplicateFinder] groups them. */
+    @Query("SELECT id, sourceId, uri, title, artistName, albumArtist, durationMs, codec, bitrate, sampleRate, bitDepth, fileSize, qualityCategory FROM library_tracks WHERE durationMs IS NOT NULL AND durationMs > 0")
+    suspend fun duplicateCandidates(): List<DuplicateCandidate>
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     suspend fun findById(id: Long): TrackEntity?
@@ -182,13 +183,13 @@ interface TrackDao {
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
     suspend fun recordPlay(trackId: Long, playedAt: Long)
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY titleSort")
     fun observeFavorites(): Flow<List<TrackEntity>>
 
     @Query("SELECT 'favorites' AS groupKey, COUNT(*) AS count, MIN(artworkId) AS artworkId FROM library_tracks AS tracks WHERE isFavorite = 1 UNION ALL SELECT qualityCategory, COUNT(*), MIN(artworkId) FROM library_tracks AS tracks GROUP BY qualityCategory")
     fun observeAutoPlaylistSummaries(): Flow<List<AutoPlaylistSummary>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE qualityCategory = :quality ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE qualityCategory = :quality ORDER BY titleSort")
     fun observeByQuality(quality: String): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM library_tracks AS tracks ORDER BY playCount DESC, lastPlayedAt DESC LIMIT 50")
@@ -197,13 +198,13 @@ interface TrackDao {
     @Query("SELECT * FROM library_tracks AS tracks ORDER BY dateAdded DESC LIMIT 50")
     fun observeRecentlyAdded(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE playCount = 0 ORDER BY dateAdded DESC, title COLLATE NOCASE LIMIT 50")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE playCount = 0 ORDER BY dateAdded DESC, titleSort LIMIT 50")
     fun observeUnplayed(): Flow<List<TrackEntity>>
 
     @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playback_history ON tracks.id = playback_history.trackId GROUP BY tracks.id ORDER BY MAX(playback_history.playedAt) DESC")
     fun observeHistory(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE LIMIT :limit")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY titleSort LIMIT :limit")
     fun observeFavoritePreview(limit: Int): Flow<List<TrackEntity>>
 
     @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playback_history ON tracks.id = playback_history.trackId GROUP BY tracks.id ORDER BY MAX(playback_history.playedAt) DESC LIMIT :limit")
@@ -221,7 +222,7 @@ interface TrackDao {
     @Query("SELECT * FROM library_tracks AS tracks ORDER BY playCount DESC, lastPlayedAt DESC LIMIT :limit")
     suspend fun getMostPlayed(limit: Int): List<TrackEntity>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE qualityCategory = :quality ORDER BY title COLLATE NOCASE LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE qualityCategory = :quality ORDER BY titleSort LIMIT :limit OFFSET :offset")
     suspend fun getQualityPage(quality: String, limit: Int, offset: Int): List<TrackEntity>
 
     @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY favoriteAt DESC, dateAdded DESC LIMIT :limit")
@@ -236,8 +237,8 @@ interface TrackDao {
     @Query("UPDATE tracks SET artworkId = :artworkId WHERE id = :trackId")
     suspend fun setArtworkId(trackId: Long, artworkId: Long?)
 
-    @Query("UPDATE tracks SET title = :title, albumArtist = :albumArtist, genre = :genre, year = :year, trackNumber = :trackNumber, discNumber = :discNumber, artistId = :artistId, artistName = :artistName, albumId = :albumId, metadataEdited = 1 WHERE id = :trackId")
-    suspend fun writeEditedMetadata(trackId: Long, title: String, albumArtist: String?, genre: String?, year: Int?, trackNumber: Int?, discNumber: Int?, artistId: Long?, artistName: String?, albumId: Long?)
+    @Query("UPDATE tracks SET title = :title, titleSort = :titleSort, searchKey = :searchKey, albumArtist = :albumArtist, genre = :genre, year = :year, trackNumber = :trackNumber, discNumber = :discNumber, artistId = :artistId, artistName = :artistName, albumId = :albumId, metadataEdited = 1 WHERE id = :trackId")
+    suspend fun writeEditedMetadata(trackId: Long, title: String, titleSort: String, searchKey: String, albumArtist: String?, genre: String?, year: Int?, trackNumber: Int?, discNumber: Int?, artistId: Long?, artistName: String?, albumId: Long?)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEditedArtist(artist: ArtistEntity): Long
@@ -267,16 +268,21 @@ interface TrackDao {
             val inserted = insertEditedAlbum(AlbumEntity(title = it.title, artistId = ownerId, year = year))
             if (inserted > 0) inserted else editedAlbumId(it.title, ownerId)
         }
-        writeEditedMetadata(trackId, requireNotNull(clean(title)), clean(albumArtist ?: artist), clean(genre), year, trackNumber, discNumber, performerId, clean(artist), albumId)
+        val cleanTitle = requireNotNull(clean(title))
+        val cleanOwner = clean(albumArtist ?: artist)
+        val cleanGenre = clean(genre)
+        writeEditedMetadata(trackId, cleanTitle, hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(cleanTitle),
+            searchKeyOf(cleanTitle, clean(artist), cleanOwner, cleanGenre, year),
+            cleanOwner, cleanGenre, year, trackNumber, discNumber, performerId, clean(artist), albumId)
     }
 
-    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN lyrics ON lyrics.id = tracks.lyricsId WHERE tracks.lyricsId IS NULL OR lyrics.content IS NULL OR TRIM(lyrics.content) = '' ORDER BY tracks.title COLLATE NOCASE")
+    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN lyrics ON lyrics.id = tracks.lyricsId WHERE tracks.lyricsId IS NULL OR lyrics.content IS NULL OR TRIM(lyrics.content) = '' ORDER BY tracks.titleSort")
     suspend fun getTracksMissingLyrics(): List<TrackEntity>
 
-    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN lyrics_translations ON lyrics_translations.trackId = tracks.id AND LOWER(lyrics_translations.language) = LOWER(:language) WHERE tracks.lyricsId IS NOT NULL AND lyrics_translations.trackId IS NULL ORDER BY tracks.title COLLATE NOCASE")
+    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN lyrics_translations ON lyrics_translations.trackId = tracks.id AND LOWER(lyrics_translations.language) = LOWER(:language) WHERE tracks.lyricsId IS NOT NULL AND lyrics_translations.trackId IS NULL ORDER BY tracks.titleSort")
     suspend fun getTracksMissingTranslation(language: String): List<TrackEntity>
 
-    @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN lyrics ON lyrics.id = tracks.lyricsId WHERE lyrics.content IS NOT NULL AND TRIM(lyrics.content) <> '' ORDER BY tracks.title COLLATE NOCASE")
+    @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN lyrics ON lyrics.id = tracks.lyricsId WHERE lyrics.content IS NOT NULL AND TRIM(lyrics.content) <> '' ORDER BY tracks.titleSort")
     suspend fun getTracksWithLyrics(): List<TrackEntity>
 
     @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN lyrics ON lyrics.id = tracks.lyricsId WHERE tracks.id > :afterId AND (:withLyrics = 0 AND (tracks.lyricsId IS NULL OR lyrics.content IS NULL OR TRIM(lyrics.content) = '') OR :withLyrics = 1 AND lyrics.content IS NOT NULL AND TRIM(lyrics.content) <> '') ORDER BY tracks.id LIMIT :limit")
@@ -302,7 +308,7 @@ interface TrackDao {
 
     // Keep separate non-Latin/punctuation buckets in SQLite sort order. Their
     // cumulative counts give the first # position without transferring titles.
-    @Query("SELECT CASE WHEN UPPER(SUBSTR(tracks.title, 1, 1)) BETWEEN 'A' AND 'Z' THEN UPPER(SUBSTR(tracks.title, 1, 1)) ELSE '#' END AS letter, COUNT(*) AS count" + FILTERED_SONGS + " GROUP BY SUBSTR(tracks.title, 1, 1) COLLATE NOCASE ORDER BY MIN(tracks.title COLLATE NOCASE) COLLATE NOCASE")
+    @Query("SELECT CASE WHEN SUBSTR(tracks.titleSort, 1, 1) BETWEEN 'a' AND 'z' THEN UPPER(SUBSTR(tracks.titleSort, 1, 1)) ELSE '#' END AS letter, COUNT(*) AS count" + FILTERED_SONGS + " GROUP BY SUBSTR(tracks.titleSort, 1, 1) ORDER BY MIN(tracks.titleSort)")
     fun observeFilteredLetterBuckets(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): Flow<List<SongLetterBucket>>
 
     @Query("SELECT tracks.*" + FILTERED_SONGS + SONG_ORDER)
@@ -311,17 +317,20 @@ interface TrackDao {
     @Query("SELECT tracks.*" + FILTERED_SONGS + SONG_ORDER + " LIMIT :limit OFFSET :offset")
     suspend fun getFilteredPlaybackPage(sourceType: String, quality: String, query: String, limit: Int, offset: Int, queryPattern: String = literalSearchGlob(query)): List<TrackEntity>
 
-    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) ORDER BY tracks.title COLLATE NOCASE LIMIT :limit")
+    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) ORDER BY tracks.titleSort LIMIT :limit")
     suspend fun getPlaybackSeed(sourceType: String, limit: Int = 50): List<TrackEntity>
 
-    @Query("SELECT COUNT(*) FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) AND (tracks.title COLLATE NOCASE < :title COLLATE NOCASE OR (tracks.title COLLATE NOCASE = :title COLLATE NOCASE AND tracks.id < :trackId))")
-    suspend fun countPlaybackBefore(sourceType: String, title: String, trackId: Long): Int
+    @Query("SELECT COUNT(*) FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) AND (tracks.titleSort < :titleSort OR (tracks.titleSort = :titleSort AND tracks.id < :trackId))")
+    suspend fun countPlaybackBefore(sourceType: String, titleSort: String, trackId: Long): Int
 
-    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) ORDER BY tracks.title COLLATE NOCASE, tracks.id LIMIT :limit OFFSET :offset")
+    @Query("SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) ORDER BY tracks.titleSort, tracks.id LIMIT :limit OFFSET :offset")
     suspend fun getPlaybackPage(sourceType: String, limit: Int, offset: Int): List<TrackEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun recordSeen(item: ScanSeenEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun recordSeenBatch(items: List<ScanSeenEntity>)
 
     @Query("DELETE FROM scan_seen WHERE sourceId = :sourceId")
     suspend fun clearSeen(sourceId: Long)
@@ -343,7 +352,8 @@ interface TrackDao {
     @Query("SELECT * FROM library_tracks AS tracks WHERE albumId = :albumId ORDER BY discNumber, trackNumber, title LIMIT :limit OFFSET :offset")
     suspend fun getAlbumTracksPage(albumId: Long, limit: Int, offset: Int): List<TrackEntity>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE artistId = :artistId OR COALESCE(artistName, albumArtist) = :artistName ORDER BY title COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
+    // UNION instead of OR so the artistId branch can use index_tracks_artistId.
+    @Query("SELECT * FROM (SELECT tracks.* FROM library_tracks AS tracks WHERE artistId = :artistId UNION SELECT tracks.* FROM library_tracks AS tracks WHERE COALESCE(artistName, albumArtist) = :artistName) ORDER BY titleSort, id LIMIT :limit OFFSET :offset")
     suspend fun getArtistTracksPage(artistId: Long, artistName: String, limit: Int, offset: Int): List<TrackEntity>
 }
 
@@ -404,28 +414,28 @@ interface LibraryDao {
 
     @Query("SELECT * FROM artists WHERE EXISTS (SELECT 1 FROM library_tracks WHERE artistId = artists.id) ORDER BY name COLLATE NOCASE")
     fun observeArtists(): Flow<List<ArtistEntity>>
-    @Query("SELECT * FROM library_tracks AS tracks ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks ORDER BY titleSort")
     fun observeSongs(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE (:query = '' OR title GLOB :queryPattern OR albumArtist GLOB :queryPattern OR artistName GLOB :queryPattern OR genre GLOB :queryPattern OR CAST(year AS TEXT) GLOB :queryPattern) ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE (:query = '' OR searchKey GLOB :queryPattern) ORDER BY titleSort")
     fun searchLibrary(query: String, queryPattern: String = literalSearchGlob(query)): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY titleSort")
     fun observeFavoriteTracks(): Flow<List<TrackEntity>>
 
     @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playback_history ON tracks.id = playback_history.trackId GROUP BY tracks.id ORDER BY MAX(playback_history.playedAt) DESC")
     fun observeRecentlyPlayed(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM library_tracks AS tracks ORDER BY title COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM library_tracks AS tracks ORDER BY titleSort, id LIMIT :limit OFFSET :offset")
     suspend fun getSongsPage(limit: Int, offset: Int): List<TrackEntity>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY titleSort, id LIMIT :limit OFFSET :offset")
     suspend fun getFavoriteTracksPage(limit: Int, offset: Int): List<TrackEntity>
 
     @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playback_history ON tracks.id = playback_history.trackId GROUP BY tracks.id ORDER BY MAX(playback_history.playedAt) DESC LIMIT :limit OFFSET :offset")
     suspend fun getRecentlyPlayedPage(limit: Int, offset: Int): List<TrackEntity>
 
-    @Query("SELECT * FROM library_tracks AS tracks WHERE (:query = '' OR title GLOB :queryPattern OR albumArtist GLOB :queryPattern OR artistName GLOB :queryPattern OR genre GLOB :queryPattern OR CAST(year AS TEXT) GLOB :queryPattern) ORDER BY title COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM library_tracks AS tracks WHERE (:query = '' OR searchKey GLOB :queryPattern) ORDER BY titleSort, id LIMIT :limit OFFSET :offset")
     suspend fun searchLibraryPage(query: String, limit: Int, offset: Int, queryPattern: String = literalSearchGlob(query)): List<TrackEntity>
 
     @Query("SELECT albums.id AS id, albums.title AS title, artists.name AS artist, (SELECT artworkId FROM library_tracks AS tracks WHERE albumId = albums.id AND artworkId IS NOT NULL LIMIT 1) AS artworkId FROM albums INNER JOIN library_tracks AS tracks ON tracks.albumId = albums.id LEFT JOIN artists ON artists.id = albums.artistId GROUP BY albums.id ORDER BY MAX(tracks.dateAdded) DESC LIMIT :limit")
@@ -455,3 +465,4 @@ data class RecentAlbum(
     val artist: String?,
     val artworkId: Long?,
 )
+

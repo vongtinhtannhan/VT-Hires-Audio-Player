@@ -1,4 +1,4 @@
-package hires.vppdangngoan.vthiresaudio.source.local
+﻿package hires.vppdangngoan.vthiresaudio.source.local
 
 import android.net.Uri
 import android.os.Bundle
@@ -29,26 +29,43 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
         if (!LocalScanScheduler.hasReadPermission(applicationContext, treeUri)) {
             return Result.failure(androidx.work.workDataOf(
                 KEY_PERMISSION_REQUIRED to true,
-                KEY_ERROR to "Quyền truy cập thư mục đã bị thu hồi"
+                KEY_ERROR to hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(applicationContext, "Quyền truy cập thư mục đã bị thu hồi", "Folder access was revoked")
             ))
         }
-        hires.vppdangngoan.vthiresaudio.core.common.promoteToForeground(this, FOREGROUND_ID, "Đang quét thư viện nhạc")
+        hires.vppdangngoan.vthiresaudio.core.common.promoteToForeground(this, FOREGROUND_ID, hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(applicationContext, "Đang quét thư viện nhạc", "Scanning music library"))
         return runCatching {
             val generation = System.currentTimeMillis()
             database.trackDao().clearSeen(sourceId)
+            // Two queries up front replace three per file: what the library already knows about
+            // this source, and which of its cover files still exist on disk.
+            val known = database.trackDao().scanSnapshot(sourceId).associateBy { it.uri }
+            val healthyArtwork = database.artworkDao().filesForSource(sourceId).filter { ref ->
+                ref.thumbnailPath?.let { java.io.File(it).exists() } == true || ref.filePath?.let { java.io.File(it).exists() } == true
+            }.mapTo(HashSet()) { it.id }
             val pending = mutableListOf<TrackEntity>()
+            // "Seen" markers are batched with the track rows instead of one write per file.
+            val pendingSeen = mutableListOf<ScanSeenEntity>()
             val pendingLock = kotlinx.coroutines.sync.Mutex()
             suspend fun flushPending() {
-                val batch = pendingLock.withLock { pending.toList().also { pending.clear() } }
+                val (batch, seen) = pendingLock.withLock {
+                    (pending.toList() to pendingSeen.toList()).also { pending.clear(); pendingSeen.clear() }
+                }
                 if (batch.isNotEmpty()) database.trackDao().upsertAll(batch)
+                if (seen.isNotEmpty()) database.trackDao().recordSeenBatch(seen)
+            }
+            suspend fun markSeen(uri: String, track: TrackEntity? = null) {
+                val flush = pendingLock.withLock {
+                    pendingSeen += ScanSeenEntity(sourceId, uri, generation)
+                    if (track != null) pending += track
+                    pending.size + pendingSeen.size >= 100
+                }
+                if (flush) flushPending()
             }
             val scanResult = scanner.scan(treeUri, sourceId, inputData.getStringArray(KEY_IGNORED_DIRS).orEmpty().toSet(),
                 onTrack = { scannedTrack ->
-                    database.trackDao().recordSeen(ScanSeenEntity(sourceId, scannedTrack.uri, generation))
-                    val old = database.trackDao().findBySourceUri(sourceId, scannedTrack.uri)
-                    val preserved = scannedTrack.preservingUserData(old)
-                    val flush = pendingLock.withLock { pending += preserved; pending.size >= 100 }
-                    if (flush) flushPending()
+                    // A new file has nothing to preserve, so only known tracks cost a lookup.
+                    val old = if (scannedTrack.uri in known) database.trackDao().findBySourceUri(sourceId, scannedTrack.uri) else null
+                    markSeen(scannedTrack.uri, scannedTrack.preservingUserData(old))
                 },
                 onArtwork = { _, bytes, mimeType -> database.artworkDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.save(applicationContext, bytes, mimeType)) },
                 onLyrics = { uri, content -> database.lyricsDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = uri, content = content, updatedAt = System.currentTimeMillis())) },
@@ -63,18 +80,14 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                 },
                 isPaused = { isPaused() },
                 shouldSkip = { uri, size, modifiedAt, sidecars ->
-                    database.trackDao().findBySourceUri(sourceId, uri)?.let { track ->
+                    known[uri]?.let { track ->
                         // Reuse only healthy covers or confirmed absence for this
                         // exact file fingerprint; failed parsing is always retried.
-                        val artworkReady = track.artworkId?.let { artworkId ->
-                            database.artworkDao().findById(artworkId)?.let { artwork ->
-                                hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.displayModel(artwork) != null
-                            }
-                        } ?: false
+                        val artworkReady = track.artworkId != null && track.artworkId in healthyArtwork
                         val unchanged = track.matchesScanFingerprint(size, modifiedAt, sidecars) &&
                             track.title.isNotBlank() &&
                             (artworkReady || (track.artworkId == null && MissingArtworkCache.contains(applicationContext, uri, size, modifiedAt)))
-                        if (unchanged) database.trackDao().recordSeen(ScanSeenEntity(sourceId, uri, generation))
+                        if (unchanged) markSeen(uri)
                         unchanged
                     } == true
                 },
@@ -89,11 +102,11 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                     }
                 },
                 // An unreadable file is still present: keep its row, and retry it next scan.
-                onFailed = { uri -> database.trackDao().recordSeen(ScanSeenEntity(sourceId, uri, generation)) })
+                onFailed = { uri -> markSeen(uri) })
             flushPending()
             if (scanResult.failed > 0) DiagnosticLog.record(applicationContext, "local-scan", "${scanResult.failed} files could not be read")
             if (hires.vppdangngoan.vthiresaudio.core.database.isSuspiciousEmptyScan(scanResult.scanned, database.musicSourceDao().countTracks(sourceId))) {
-                return@runCatching Result.failure(androidx.work.workDataOf(KEY_ERROR to "Nguồn không trả về bài hát nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý."))
+                return@runCatching Result.failure(androidx.work.workDataOf(KEY_ERROR to hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(applicationContext, "Nguồn không trả về bài hát nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý.", "The source returned no songs; the existing library was kept. Remove the source if this is intended.")))
             }
             database.trackDao().deleteNotSeen(sourceId, generation)
             database.trackDao().clearSeen(sourceId)
@@ -111,7 +124,7 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
             if (error is SecurityException) {
                 return@getOrElse Result.failure(androidx.work.workDataOf(
                     KEY_PERMISSION_REQUIRED to true,
-                    KEY_ERROR to "Không còn quyền đọc thư mục đã chọn"
+                    KEY_ERROR to hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(applicationContext, "Không còn quyền đọc thư mục đã chọn", "Read access to the selected folder is gone")
                 ))
             }
             if (runAttemptCount < 2) Result.retry() else Result.failure()

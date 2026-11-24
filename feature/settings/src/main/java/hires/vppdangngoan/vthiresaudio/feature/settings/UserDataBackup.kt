@@ -10,8 +10,13 @@ import org.json.JSONObject
 
 data class RestoreSummary(val favorites: Int, val playlists: Int, val history: Int, val lyrics: Int, val translations: Int, val missingTracks: Int)
 
+/** [lyricsOmitted] is true when lyrics and translations did not fit and were left out. */
+data class BackupExport(val json: String, val lyricsOmitted: Boolean)
+
 object UserDataBackup {
-    suspend fun export(context: Context): String = withContext(Dispatchers.IO) {
+    internal const val MAX_BACKUP_CHARS = 16 * 1024 * 1024
+
+    suspend fun export(context: Context): BackupExport = withContext(Dispatchers.IO) {
         val db = MusicDatabaseProvider.get(context)
         db.withTransaction {
         val maintenance = db.maintenanceDao()
@@ -40,7 +45,14 @@ object UserDataBackup {
             roots[rule.sourceId]?.let { source -> put(JSONObject().put("sourceRoot", source.rootUri).put("kind", rule.kind).put("key", rule.key).put("label", rule.label)) }
         } })
         root.put("extraSettings", BackupSettings.export(context))
-        root.toString().also { require(it.length <= 16 * 1024 * 1024) { "Backup is too large" } }
+        val full = root.toString()
+        if (full.length <= MAX_BACKUP_CHARS) return@withTransaction BackupExport(full, false)
+        // Lyrics can be fetched again; favorites, playlists and history cannot. Keep those rather
+        // than refusing to back up anything.
+        root.put("lyrics", JSONArray()).put("translations", JSONArray()).put("lyricsOmitted", true)
+        val slim = root.toString()
+        require(slim.length <= MAX_BACKUP_CHARS) { "Backup is too large" }
+        BackupExport(slim, true)
         }
     }
 
@@ -93,7 +105,9 @@ object UserDataBackup {
         val missing = allUris.count { it !in resolved }
         var favorites = 0; var playlists = 0; var history = 0; var lyrics = 0; var translations = 0
         maintenance.clearFavorites(); maintenance.clearHistory(); maintenance.clearPlaylistTracks()
-        maintenance.clearPlaylists(); maintenance.clearTranslations(); maintenance.unlinkLyrics(); maintenance.clearLyrics()
+        maintenance.clearPlaylists()
+        // A backup written without lyrics must not erase the lyrics already in the library.
+        if (!backup.lyricsOmitted) { maintenance.clearTranslations(); maintenance.unlinkLyrics(); maintenance.clearLyrics() }
         val favoriteIds = backup.favorites.mapNotNull { resolved[it]?.id }
         favoriteIds.chunked(500).forEach { maintenance.favoriteBatch(it, System.currentTimeMillis()) }
         favorites = favoriteIds.size

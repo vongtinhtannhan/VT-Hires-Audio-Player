@@ -7,6 +7,7 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="remote_music_sources.xml"/>
+    <exclude domain="sharedpref" path="webdav_trusted_certs.xml"/>
     <exclude domain="file" path="smb-playback/"/>
     <exclude domain="file" path="webdav-playback/"/>
     <exclude domain="file" path="smart-cache/"/>

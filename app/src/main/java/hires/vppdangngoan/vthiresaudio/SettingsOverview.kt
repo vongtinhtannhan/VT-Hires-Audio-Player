@@ -197,10 +197,11 @@ object SettingsRoutes {
     const val TASKS = "settings-tasks"
     const val OFFLINE = "offline-cache"
     const val DIAGNOSTICS = "diagnostics"
+    const val DUPLICATES = "duplicates"
 
     /** Legacy routes kept so old deep links / back stacks still resolve. */
     const val LEGACY_ADVANCED = "settings-advanced"
     const val LEGACY_REMOTE = "remote-sources"
 
-    val all = setOf(APPEARANCE, PLAYBACK, AUDIO_OUTPUT, LIBRARY, SOURCES, NAVIDROME, SMB, WEBDAV, LYRICS, TASKS, OFFLINE, DIAGNOSTICS, LEGACY_ADVANCED, LEGACY_REMOTE)
+    val all = setOf(APPEARANCE, PLAYBACK, AUDIO_OUTPUT, LIBRARY, SOURCES, NAVIDROME, SMB, WEBDAV, LYRICS, TASKS, OFFLINE, DIAGNOSTICS, DUPLICATES, LEGACY_ADVANCED, LEGACY_REMOTE)
 }

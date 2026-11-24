@@ -69,6 +69,19 @@ interface LibraryExclusionDao {
         return excludedUris()
     }
 
+    @Query("SELECT * FROM tracks WHERE id IN (:ids)")
+    suspend fun tracksByIds(ids: List<Long>): List<TrackEntity>
+
+    /** Hides tracks (reversible from "Excluded items"); files, playlists and history are untouched. */
+    @Transaction
+    suspend fun excludeTracksById(ids: List<Long>): List<String> {
+        val tracks = ids.distinct().chunked(500).flatMap { tracksByIds(it) }
+        tracks.forEach { fillMissingFolder(it.id, libraryFolderKey(it)) }
+        tracks.forEach { save(LibraryExclusionEntity(it.sourceId, "track", it.uri, it.title)) }
+        refreshVisibility()
+        return excludedUris()
+    }
+
     @Transaction
     suspend fun excludeFolders(tracks: List<TrackEntity>): List<String> {
         tracks.forEach { fillMissingFolder(it.id, libraryFolderKey(it)) }

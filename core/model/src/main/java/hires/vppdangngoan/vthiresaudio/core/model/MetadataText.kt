@@ -11,6 +11,30 @@ object MetadataText {
     private val suspicious = Regex("[ÃÂÄÆá][\\u0080-\\u00BF]|[ÃÂÄÆ][^\\p{ASCII}]")
     fun nfc(value: String): String = Normalizer.normalize(value.removePrefix("\uFEFF"), Normalizer.Form.NFC)
 
+    /**
+     * Key for sorting and searching: lower case, diacritics removed ("Ánh" -> "anh"), "đ" -> "d",
+     * whitespace collapsed. SQLite's NOCASE only folds ASCII, so this is stored in a column.
+     * Never use it for display or for paths.
+     */
+    fun sortKey(value: String?): String {
+        if (value.isNullOrBlank()) return ""
+        val decomposed = Normalizer.normalize(value.removePrefix("﻿"), Normalizer.Form.NFD)
+        val out = StringBuilder(decomposed.length)
+        var pendingSpace = false
+        for (char in decomposed) {
+            when {
+                Character.getType(char) == Character.NON_SPACING_MARK.toInt() -> Unit
+                char.isWhitespace() -> pendingSpace = out.isNotEmpty()
+                else -> {
+                    if (pendingSpace) out.append(' ')
+                    pendingSpace = false
+                    out.append(if (char == 'đ' || char == 'Đ') 'd' else char.lowercaseChar())
+                }
+            }
+        }
+        return out.toString()
+    }
+
     fun clean(value: String): String {
         var current = value
         // Only repair reversible UTF-8 mojibake with an actual suspicious sequence.

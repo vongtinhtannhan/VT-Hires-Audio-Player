@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
+import hires.vppdangngoan.vthiresaudio.core.database.M3u8
 import hires.vppdangngoan.vthiresaudio.core.database.PlaylistEntity
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
 import hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore
@@ -68,6 +69,13 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    val vi = remember { hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.isVietnamese(context) }
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val message = importM3u8(context, uri, vi)
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     val selectedTracks by remember(selectedPlaylistId) {
         selectedPlaylistId?.let { dao.observeTracks(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
@@ -111,6 +119,10 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Thêm")
             }
+        }
+
+        TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, Modifier.padding(horizontal = 8.dp)) {
+            Text(if (vi) "Nhập playlist từ file M3U8" else "Import playlist from M3U8 file")
         }
 
         val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -228,6 +240,7 @@ private fun PlaylistDetailView(
     onRename: (() -> Unit)? = null,
     onDeletePlaylist: (() -> Unit)? = null,
     onRemoveTracks: ((Set<Long>) -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val database = remember(context) { MusicDatabaseProvider.get(context) }
@@ -266,6 +279,7 @@ private fun PlaylistDetailView(
                         }
                         if (onRename != null) OutlinedButton(onClick = onRename, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Đổi tên") }
                         if (onDeletePlaylist != null) OutlinedButton(onClick = onDeletePlaylist, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Xóa") }
+                        if (onExport != null) OutlinedButton(onClick = onExport, enabled = tracks.isNotEmpty(), modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("M3U8") }
                     }
                 }
             }
@@ -316,6 +330,7 @@ private fun PlaylistDetailView(
                         }
                         if (onRename != null) OutlinedButton(onClick = onRename, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Đổi tên") }
                         if (onDeletePlaylist != null) OutlinedButton(onClick = onDeletePlaylist, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Xóa") }
+                        if (onExport != null) OutlinedButton(onClick = onExport, enabled = tracks.isNotEmpty(), modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("M3U8") }
                     }
                 }
             }
@@ -398,12 +413,35 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameText by remember(title) { mutableStateOf(title) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        if (uri != null) {
+            val exported = tracks
+            val playlistName = title
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(M3u8.write(exported, playlistName).toByteArray(Charsets.UTF_8)) }
+                    }.isSuccess
+                }
+                android.widget.Toast.makeText(context, if (saved) (if (vietnamese) "Đã xuất ${exported.size} bài ra file M3U8." else "Exported ${exported.size} songs to M3U8.")
+                    else (if (vietnamese) "Không thể ghi file M3U8." else "Could not write the M3U8 file."), android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     if (showAddDialog && type == "custom") {
-        val allTracks by trackDao.observeAll().collectAsStateWithLifecycle(emptyList())
+        // Never load the whole library into the dialog: search and show the first 100 matches.
+        var addQuery by remember { mutableStateOf("") }
+        var allTracks by remember { mutableStateOf<List<TrackEntity>>(emptyList()) }
+        LaunchedEffect(addQuery) {
+            if (addQuery.isNotEmpty()) kotlinx.coroutines.delay(200)
+            allTracks = withContext(Dispatchers.IO) { database.libraryDao().searchLibraryPage(addQuery.trim(), 100, 0) }
+        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showAddDialog = false },
             title = { Text("Thêm bài hát") },
             text = {
+                Column {
+                OutlinedTextField(addQuery, { addQuery = it }, singleLine = true, label = { Text("Tìm bài hát") }, modifier = Modifier.fillMaxWidth())
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     items(allTracks, key = { it.id }) { track ->
                         Row(Modifier.fillMaxWidth().clickable {
@@ -413,6 +451,7 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
                             Text(track.title, maxLines = 1)
                         }
                     }
+                }
                 }
             },
             confirmButton = {
@@ -459,6 +498,40 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
         onAddTrack = if (type == "custom") { { showAddDialog = true } } else null,
         onRename = if (type == "custom") { { renameText = title; showRenameDialog = true } } else null,
         onDeletePlaylist = if (type == "custom") { { showDeleteDialog = true } } else null,
-        onRemoveTracks = if (type == "custom") { selected -> scope.launch { id.toLongOrNull()?.let { pid -> selected.forEach { database.playlistDao().removeTrack(pid, it) } } } } else null,
+        onExport = { exportLauncher.launch(title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "playlist" } + ".m3u8") },
+        onRemoveTracks = if (type == "custom") { selected -> scope.launch { id.toLongOrNull()?.let { pid -> database.playlistDao().removeTracks(pid, selected) } } } else null,
     )
+}
+
+private const val M3U_MAX_BYTES = 8 * 1024 * 1024
+
+/** Reads an M3U8 file, matches it against the library and creates a playlist; returns the message to show. */
+private suspend fun importM3u8(context: android.content.Context, uri: android.net.Uri, vi: Boolean): String = withContext(Dispatchers.IO) {
+    try {
+        val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                require(out.size() <= M3U_MAX_BYTES) { "too large" }
+            }
+            out.toByteArray()
+        }
+        val playlist = M3u8.parse(String(bytes, Charsets.UTF_8))
+        if (playlist.entries.isEmpty()) return@withContext if (vi) "File không có bài hát nào." else "The file has no songs."
+        val dao = MusicDatabaseProvider.get(context).playlistDao()
+        val match = M3u8.match(playlist.entries, dao.libraryTrackRefs())
+        if (match.trackIds.isEmpty()) return@withContext if (vi) "Không bài nào trong file khớp với thư viện. Hãy quét thư viện trước." else "None of the songs in the file match your library. Scan the library first."
+        val fileName = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+        val name = playlist.name ?: fileName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Imported playlist"
+        dao.createWithTracks(name, match.trackIds)
+        val missing = match.unmatched.size
+        if (vi) "Đã nhập “$name”: ${match.trackIds.size} bài" + if (missing > 0) ", $missing bài không khớp." else "."
+        else "Imported “$name”: ${match.trackIds.size} songs" + if (missing > 0) ", $missing not found." else "."
+    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+    catch (_: Exception) { if (vi) "Không thể đọc file M3U8 (quá lớn hoặc không đọc được)." else "Could not read the M3U8 file (too large or unreadable)." }
 }

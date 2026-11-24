@@ -50,7 +50,13 @@ interface ArtworkDao {
 
     @Query("SELECT filePath, thumbnailPath FROM artwork WHERE filePath IS NOT NULL OR thumbnailPath IS NOT NULL")
     suspend fun storedPaths(): List<ArtworkStoredPaths>
+
+    /** Artwork rows used by one source, so a rescan can check cover files in one pass. */
+    @Query("SELECT id, filePath, thumbnailPath FROM artwork WHERE id IN (SELECT DISTINCT artworkId FROM tracks WHERE sourceId = :sourceId AND artworkId IS NOT NULL)")
+    suspend fun filesForSource(sourceId: Long): List<ArtworkFileRef>
 }
+
+data class ArtworkFileRef(val id: Long, val filePath: String?, val thumbnailPath: String?)
 
 data class ArtworkStoredPaths(val filePath: String?, val thumbnailPath: String?)
 

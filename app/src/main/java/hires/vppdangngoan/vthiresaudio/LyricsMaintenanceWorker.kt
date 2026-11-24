@@ -9,7 +9,8 @@ import hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity
 import hires.vppdangngoan.vthiresaudio.core.database.LyricsTranslationEntity
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import hires.vppdangngoan.vthiresaudio.feature.player.OfflineLyricsTranslator
-import hires.vppdangngoan.vthiresaudio.source.navidrome.OnlineLyricsClient
+import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsProviders
+import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsRequest
 import hires.vppdangngoan.vthiresaudio.feature.settings.TaskControl
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,8 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
 
     private suspend fun downloadMissingLyrics(): Data = processLibrary(false, "download") { track ->
         val db = MusicDatabaseProvider.get(applicationContext)
-        val result = OnlineLyricsClient().search(track.artistName ?: track.albumArtist, track.title, track.durationMs?.div(1000L)?.toInt())
+        val result = LyricsProviders.chain(applicationContext)
+            .find(LyricsRequest(track.uri, track.title, track.artistName ?: track.albumArtist, track.durationMs?.div(1000L)?.toInt()))?.result
         val content = result?.syncedLyrics ?: result?.plainLyrics
         if (content.isNullOrBlank()) false else {
             val lyricId = db.lyricsDao().upsert(LyricsEntity(uri = track.uri, content = content, updatedAt = System.currentTimeMillis()))

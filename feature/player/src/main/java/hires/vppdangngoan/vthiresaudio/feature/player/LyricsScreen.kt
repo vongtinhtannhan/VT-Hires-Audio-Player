@@ -23,7 +23,8 @@ import androidx.compose.ui.unit.dp
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import kotlinx.coroutines.launch
-import hires.vppdangngoan.vthiresaudio.source.navidrome.OnlineLyricsClient
+import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsProviders
+import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsRequest
 import androidx.compose.material3.Switch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -93,13 +94,16 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
     fun findOnline() {
         scope.launchLibraryMutation {
             onlineStatus = "Searching..."
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { OnlineLyricsClient().search(snapshot.currentArtist, snapshot.currentTitle.orEmpty()) }
+            val lookup = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LyricsProviders.chain(context).find(LyricsRequest(currentUri, snapshot.currentTitle.orEmpty(), snapshot.currentArtist, progress.durationMs.takeIf { it > 0 }?.div(1000L)?.toInt()))
+            }
+            val result = lookup?.result
             if (result == null) onlineStatus = "No lyrics found"
             else {
                 val synced = !result.syncedLyrics.isNullOrBlank()
                 source = result.syncedLyrics ?: result.plainLyrics.orEmpty()
                 onlineFormat = if (synced) "synced LRC" else "plain text"
-                onlineStatus = "Lyrics found ($onlineFormat) — review before saving"
+                onlineStatus = "Lyrics found ($onlineFormat, ${lookup?.providerId}) — review before saving"
             }
         }
     }

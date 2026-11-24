@@ -15,6 +15,7 @@ object ArtworkFileStore {
     const val MAX_IMPORT_BYTES = 32 * 1024 * 1024
     const val MAX_IMPORT_PIXELS = 64_000_000L
     private const val PRUNE_GRACE_MS = 24 * 60 * 60 * 1000L
+    private const val TOUCH_INTERVAL_MS = 60 * 60 * 1000L
 
     @Synchronized
     fun diskBytes(context: Context): Long = File(context.filesDir, "artwork").listFiles()
@@ -70,10 +71,15 @@ object ArtworkFileStore {
         require(outWidth > 0 && outHeight > 0) { "Ảnh không hợp lệ hoặc định dạng không được hỗ trợ" }
     }
 
-    @Synchronized
     fun save(context: Context, bytes: ByteArray, mimeType: String?): ArtworkEntity {
+        // Hashing and header parsing need no lock, so parallel scan workers do them concurrently.
         val bounds = imageBounds(bytes)
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        // Same monitor as prune/clearFiles, so a file is never pruned while it is being written.
+        return synchronized(this) { saveFiles(context, bytes, mimeType, bounds, hash) }
+    }
+
+    private fun saveFiles(context: Context, bytes: ByteArray, mimeType: String?, bounds: BitmapFactory.Options, hash: String): ArtworkEntity {
         val directory = File(context.filesDir, "artwork").apply { check(isDirectory || mkdirs()) }
         val original = File(directory, "$hash.image")
         val thumbnail = File(directory, "$hash.thumb.jpg")
@@ -92,11 +98,14 @@ object ArtworkFileStore {
         }
         if (!original.exists() || original.length() == 0L) atomicWrite(original) { it.writeBytes(bytes) }
         // A freshly returned file may not yet have its database row committed.
-        original.setLastModified(System.currentTimeMillis())
-        thumbnail.setLastModified(System.currentTimeMillis())
+        // Refresh only when the file is getting old; every track of an album would otherwise
+        // rewrite the same two timestamps. Well inside PRUNE_GRACE_MS.
+        val now = System.currentTimeMillis()
+        if (now - original.lastModified() > TOUCH_INTERVAL_MS) original.setLastModified(now)
+        if (now - thumbnail.lastModified() > TOUCH_INTERVAL_MS) thumbnail.setLastModified(now)
         return ArtworkEntity(
             uri = "artwork://$hash", mimeType = mimeType, data = null,
-            updatedAt = System.currentTimeMillis(), filePath = original.absolutePath,
+            updatedAt = now, filePath = original.absolutePath,
             thumbnailPath = thumbnail.absolutePath,
         )
     }

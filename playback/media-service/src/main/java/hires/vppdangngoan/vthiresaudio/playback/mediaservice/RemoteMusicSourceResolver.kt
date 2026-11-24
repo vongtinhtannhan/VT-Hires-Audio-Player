@@ -1,4 +1,4 @@
-package hires.vppdangngoan.vthiresaudio.playback.mediaservice
+﻿package hires.vppdangngoan.vthiresaudio.playback.mediaservice
 
 import android.content.Context
 import android.net.Uri
@@ -45,27 +45,7 @@ object RemoteMusicSourceResolver {
         ).build().toString()
     }
 
-    private fun decryptPassword(context: Context, id: Long, value: String?): String = runCatching {
-        if (value.isNullOrBlank()) return ""
-        val encoded = value.removePrefix("ks:").removePrefix("sw:")
-        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
-        val key = if (value.startsWith("sw:")) softwareKey(context) else {
-            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-                .getKey("hires_remote_$id", null) ?: return ""
-        }
-        Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
-        }.doFinal(bytes, 12, bytes.size - 12).toString(Charsets.UTF_8)
-    }.getOrDefault("")
-
-    private fun softwareKey(context: Context): javax.crypto.SecretKey {
-        val file = File(context.noBackupFilesDir, "remote-source.key")
-        val bytes = if (file.exists() && file.length() == 32L) file.readBytes() else ByteArray(32).also {
-            SecureRandom().nextBytes(it)
-            file.parentFile?.mkdirs()
-            file.writeBytes(it)
-        }
-        return SecretKeySpec(bytes, "AES")
-    }
+    private fun decryptPassword(context: Context, id: Long, value: String?): String =
+        hires.vppdangngoan.vthiresaudio.core.common.RemoteSecretCodec.decrypt(context, id, value)
 
 }

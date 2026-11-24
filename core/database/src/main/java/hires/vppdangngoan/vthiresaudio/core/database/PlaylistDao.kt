@@ -22,7 +22,26 @@ interface PlaylistDao {
     suspend fun getPage(limit: Int, offset: Int): List<PlaylistEntity>
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
-    suspend fun delete(playlistId: Long)
+    suspend fun deletePlaylistRow(playlistId: Long)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun deletePlaylistTracks(playlistId: Long)
+
+    /** There is no foreign key, so the members are removed explicitly. */
+    @Transaction
+    suspend fun delete(playlistId: Long) {
+        deletePlaylistTracks(playlistId)
+        deletePlaylistRow(playlistId)
+    }
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId IN (:trackIds)")
+    suspend fun removeTracksChunk(playlistId: Long, trackIds: List<Long>)
+
+    /** One transaction, so observers refresh once. Chunked for SQLite's variable limit on old devices. */
+    @Transaction
+    suspend fun removeTracks(playlistId: Long, trackIds: Collection<Long>) {
+        trackIds.distinct().chunked(500).forEach { removeTracksChunk(playlistId, it) }
+    }
 
     @Query("UPDATE playlists SET name = :name, updatedAt = :updatedAt WHERE id = :playlistId")
     suspend fun rename(playlistId: Long, name: String, updatedAt: Long = System.currentTimeMillis())
@@ -53,6 +72,19 @@ interface PlaylistDao {
         addTrack(PlaylistTrackEntity(playlistId, trackId, nextPosition(playlistId)))
     }
 
+    /** Visible tracks as lightweight references, for matching imported playlists. */
+    @Query("SELECT id, uri, title, artistName, albumArtist FROM library_tracks")
+    suspend fun libraryTrackRefs(): List<LibraryTrackRef>
+
+    /** Creates a playlist and its tracks (in order, no duplicates) in one transaction. */
+    @Transaction
+    suspend fun createWithTracks(name: String, trackIds: List<Long>): Long {
+        val now = System.currentTimeMillis()
+        val id = insert(PlaylistEntity(name = name, createdAt = now, updatedAt = now))
+        trackIds.distinct().forEachIndexed { index, trackId -> addTrack(PlaylistTrackEntity(id, trackId, index)) }
+        return id
+    }
+
     @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position")
     suspend fun trackIds(playlistId: Long): List<Long>
 
@@ -71,8 +103,10 @@ interface PlaylistDao {
         val visible = ids.toHashSet()
         var next = 0
         // Hidden members keep their slots and membership when visible songs move.
-        allIds.forEachIndexed { index, trackId ->
-            setPosition(playlistId, if (trackId in visible) ids[next++] else trackId, index)
+        val reordered = allIds.map { trackId -> if (trackId in visible) ids[next++] else trackId }
+        // Only the slots between the two ends of the move actually change.
+        reordered.forEachIndexed { index, trackId ->
+            if (trackId != allIds[index]) setPosition(playlistId, trackId, index)
         }
     }
 }

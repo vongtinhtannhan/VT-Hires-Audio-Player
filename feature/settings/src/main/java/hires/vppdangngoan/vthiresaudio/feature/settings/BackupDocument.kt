@@ -14,6 +14,7 @@ internal data class BackupDocument(
     val exclusions: List<Exclusion> = emptyList(),
     val extraSettings: JSONObject? = null,
     val exclusionsPresent: Boolean = false,
+    val lyricsOmitted: Boolean = false,
 ) {
     data class Exclusion(val sourceRoot: String, val kind: String, val key: String, val label: String)
     data class Lyric(val uri: String, val content: String)
@@ -51,6 +52,7 @@ internal data class BackupDocument(
                 }.orEmpty(),
                 extra,
                 root.has("exclusions"),
+                root.optBoolean("lyricsOmitted", false),
             )
         }
 

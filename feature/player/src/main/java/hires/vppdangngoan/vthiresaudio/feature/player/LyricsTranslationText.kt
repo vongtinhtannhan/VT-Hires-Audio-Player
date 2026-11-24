@@ -9,7 +9,7 @@ internal suspend fun translateLyricsText(text: String, translate: suspend (Strin
     for (line in text.lines()) {
         output += if (line.isBlank() || lyricMetadata.matches(line)) line else {
             val match = lyricTimestamp.find(line)
-            val content = (match?.groupValues?.get(2) ?: line).trim()
+            val content = (match?.groupValues?.get(2) ?: line).replace(LyricsParser.wordTag, "").trim()
             if (content.isBlank()) line else {
                 val translated = cache[content] ?: translate(content).also { cache[content] = it }
                 (match?.groupValues?.get(1) ?: "") + translated

@@ -105,7 +105,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
-import hires.vppdangngoan.vthiresaudio.source.navidrome.OnlineLyricsClient
+import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsProviders
+import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsRequest
 import hires.vppdangngoan.vthiresaudio.source.navidrome.OnlineLyricsResult
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -466,7 +467,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         if (lookupAllowed && lyrics.isNullOrBlank() && loadedLyrics.isNullOrBlank() && !snapshot.currentTitle.isNullOrBlank()) {
             lyricsStatus = "Đang tìm lyric..."
             val result = withTimeoutOrNull(12_000L) {
-                withContext(Dispatchers.IO) { OnlineLyricsClient().search(snapshot.currentArtist, snapshot.currentTitle.orEmpty(), controller.progress.value.durationMs.takeIf { it > 0 }?.div(1000L)?.toInt()) }
+                withContext(Dispatchers.IO) { LyricsProviders.chain(context).find(LyricsRequest(snapshot.currentUri, snapshot.currentTitle.orEmpty(), snapshot.currentArtist, controller.progress.value.durationMs.takeIf { it > 0 }?.div(1000L)?.toInt()))?.result }
             }
             val content = result?.syncedLyrics ?: result?.plainLyrics
             if (!content.isNullOrBlank()) {
@@ -992,7 +993,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         AlertDialog(onDismissRequest = { showManualLyrics = false }, title = { Text("Tìm lyric thủ công") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(manualQuery, { manualQuery = it }, label = { Text("Nghệ sĩ - Tên bài hát") }, singleLine = true)
-                Button(onClick = { scope.launchLibraryMutation { manualSearching = true; try { manualResult = null; lyricsStatus = "Đang tìm lyric thủ công..."; val parts = manualQuery.split(" - ", limit = 2); val artist = parts.getOrNull(0)?.trim()?.takeIf { parts.size > 1 && it.isNotBlank() }; val title = (if (parts.size > 1) parts[1] else parts[0]).trim(); manualResult = withContext(Dispatchers.IO) { OnlineLyricsClient().search(artist, title) }; lyricsStatus = if (manualResult == null) "Không tìm thấy lyric. Hãy nhập theo dạng Nghệ sĩ - Tên bài hát." else "Đã tìm thấy lyric, hãy chọn để lưu" } finally { manualSearching = false } } }, enabled = manualQuery.isNotBlank() && !manualSearching) { Text(if (manualSearching) "Đang tìm..." else "Tìm kiếm") }
+                Button(onClick = { scope.launchLibraryMutation { manualSearching = true; try { manualResult = null; lyricsStatus = "Đang tìm lyric thủ công..."; val parts = manualQuery.split(" - ", limit = 2); val artist = parts.getOrNull(0)?.trim()?.takeIf { parts.size > 1 && it.isNotBlank() }; val title = (if (parts.size > 1) parts[1] else parts[0]).trim(); manualResult = withContext(Dispatchers.IO) { LyricsProviders.chain(context).find(LyricsRequest(null, title, artist))?.result }; lyricsStatus = if (manualResult == null) "Không tìm thấy lyric. Hãy nhập theo dạng Nghệ sĩ - Tên bài hát." else "Đã tìm thấy lyric, hãy chọn để lưu" } finally { manualSearching = false } } }, enabled = manualQuery.isNotBlank() && !manualSearching) { Text(if (manualSearching) "Đang tìm..." else "Tìm kiếm") }
                 manualResult?.let { result ->
                     Text(if (!result.syncedLyrics.isNullOrBlank()) "Đã tìm thấy lyric đồng bộ (LRC)" else "Đã tìm thấy lyric thường")
                     Text((result.syncedLyrics ?: result.plainLyrics).orEmpty().take(700), maxLines = 10, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1088,23 +1089,25 @@ private fun LyricSyncDialog(lyrics: String, onDismiss: () -> Unit, onSave: (Stri
 }
 
 internal fun shiftLrc(content: String, offsetSeconds: Double): String {
-    val timestamp = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+    // Line stamps [mm:ss.xx] and Enhanced LRC word tags <mm:ss.xx> move together.
+    val timestamp = Regex("([\\[<])(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?([\\]>])")
     val offsetMs = (offsetSeconds * 1000.0).roundToInt().toLong()
     return content.lineSequence().joinToString("\n") { line ->
         timestamp.replace(line) { match ->
-            val fraction = match.groupValues.getOrNull(3).orEmpty()
+            val fraction = match.groupValues[4]
             val fractionMs = when (fraction.length) {
                 1 -> fraction.toLong() * 100
                 2 -> fraction.toLong() * 10
                 else -> fraction.take(3).toLongOrNull() ?: 0L
             }
-            val originalMs = match.groupValues[1].toLong() * 60_000L + match.groupValues[2].toLong() * 1_000L + fractionMs
+            val originalMs = match.groupValues[2].toLong() * 60_000L + match.groupValues[3].toLong() * 1_000L + fractionMs
             val shiftedMs = (originalMs + offsetMs).coerceAtLeast(0L)
             val minutes = shiftedMs / 60_000L
             val seconds = (shiftedMs % 60_000L) / 1_000L
             val centiseconds = (shiftedMs % 1_000L) / 10L
-            "[%02d:%02d.%02d]".format(minutes, seconds, centiseconds)
-            }
+            val close = if (match.groupValues[1] == "<") ">" else "]"
+            "%s%02d:%02d.%02d%s".format(match.groupValues[1], minutes, seconds, centiseconds, close)
+        }
     }
 }
 
@@ -1582,7 +1585,7 @@ private fun FullscreenLyricsDialog(lines: List<LrcLine>, translated: List<LrcLin
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(vertical = if (current) 14.dp else 8.dp).then(if (current) Modifier.bringIntoViewRequester(currentLine) else Modifier)) {
                         val visualMode = LocalContext.current.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE).getBoolean("visual_mode", false)
                         if (visualMode && current) {
-                            KaraokeLineText(line.text, currentStyle, Color.White, LyricKaraokeColor, positionMs, line.timeMs, karaokeLineEnd(lines, index, durationMs))
+                            KaraokeLineText(line.text, currentStyle, Color.White, LyricKaraokeColor, positionMs, line.timeMs, karaokeLineEnd(lines, index, durationMs), line.words)
                         } else {
                             Text(line.text, style = if (current) currentStyle else otherStyle, color = if (current) Color.White else Color.White.copy(alpha = .5f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         }
@@ -1675,7 +1678,18 @@ private fun shortSampleRate(rate: Int?): String = when {
 }
 
 @Composable
-private fun KaraokeLineText(text: String, style: androidx.compose.ui.text.TextStyle, activeColor: Color, inactiveColor: Color, positionMs: Long, startMs: Long, endMs: Long?) {
+private fun KaraokeLineText(text: String, style: androidx.compose.ui.text.TextStyle, activeColor: Color, inactiveColor: Color, positionMs: Long, startMs: Long, endMs: Long?, timedWords: List<LyricWord>? = null) {
+    if (!timedWords.isNullOrEmpty()) {
+        // Enhanced LRC: each word lights up at its own time instead of an even split of the line.
+        Text(buildAnnotatedString {
+            timedWords.forEach { word ->
+                val target = if (positionMs + KARAOKE_WORD_LEAD_MS >= word.startMs) activeColor else inactiveColor.copy(alpha = .55f)
+                val animatedColor by androidx.compose.animation.animateColorAsState(target, androidx.compose.animation.core.tween(120), label = "karaoke-timed-word")
+                withStyle(androidx.compose.ui.text.SpanStyle(color = animatedColor)) { append(word.text) }
+            }
+        }, style = style, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        return
+    }
     val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     val fraction = if (endMs != null && endMs > startMs) ((positionMs + KARAOKE_LEAD_MS - startMs).toFloat() / (endMs - startMs)).coerceIn(0f, 1f) else 0f
     val completed = (fraction * words.size).coerceIn(0f, words.size.toFloat())
@@ -1690,6 +1704,8 @@ private fun KaraokeLineText(text: String, style: androidx.compose.ui.text.TextSt
 }
 
 private const val KARAOKE_LEAD_MS = 500L
+/** Timed words already carry exact starts, so only a frame or two of lead hides the UI latency. */
+private const val KARAOKE_WORD_LEAD_MS = 60L
 private const val KARAOKE_MAX_LINE_MS = 3_500L
 
 private fun karaokeLineEnd(lines: List<LrcLine>, index: Int, durationMs: Long): Long? {
@@ -1883,7 +1899,7 @@ private fun formatTime(milliseconds: Long): String {
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
 
-data class LrcLine(val timeMs: Long, val text: String)
+data class LrcLine(val timeMs: Long, val text: String, val words: List<LyricWord>? = null)
 
 /**
  * Nguồn phân tích LRC duy nhất cho UI player: ủy thác cho [LyricsParser] để regex,
@@ -1893,7 +1909,7 @@ data class LrcLine(val timeMs: Long, val text: String)
 private fun parseLrc(content: String): List<LrcLine> =
     LyricsParser.parse(content).mapNotNull { line ->
         val timeMs = line.timeMs ?: return@mapNotNull null
-        LrcLine(timeMs, line.text)
+        LrcLine(timeMs, line.text, line.words)
     }
 
 /**

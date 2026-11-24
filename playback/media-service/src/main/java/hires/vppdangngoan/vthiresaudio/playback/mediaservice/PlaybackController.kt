@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog
+import hires.vppdangngoan.vthiresaudio.core.common.SavedQueueStore
 
 data class PlaybackSnapshot(
     val isPlaying: Boolean = false,
@@ -156,7 +157,9 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
-                        android.util.Log.e("VTPlayback", "Playback failed for ${it.currentMediaItem?.mediaId}", error)
+                        // No throwable here: HTTP exception text may carry the stream URL (token + salt).
+                        // DiagnosticLog below redacts URLs and credentials.
+                        android.util.Log.e("VTPlayback", "Playback failed (${error.errorCodeName}) for ${it.currentMediaItem?.mediaId}")
                         DiagnosticLog.record(appContext, "playback", error)
                         clientError = PlaybackPresentation.friendlyError(error.message, it.currentMediaItem?.mediaId)
                         publish(it)
@@ -350,7 +353,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         beginQueueRequest()
         pendingPlay = false
         controller?.clearMediaItems() ?: run { pendingQueue = PendingQueueRequest.Clear }
-        persistence.edit().remove("queue").remove("index").remove("position").apply()
+        clearSavedQueue()
     }
     fun clearPlayedQueueItems() {
         controller?.let { player ->
@@ -484,10 +487,9 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             queuePersistenceJob?.cancel()
             val entries = cachedQueueEntries
             if (entries.isNotEmpty()) queuePersistenceJob = scope.launch {
-                val encoded = withContext(Dispatchers.Default) {
-                    entries.joinToString("|") { Base64.encodeToString(it.mediaId.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) }
-                }
-                if (entries === cachedQueueEntries) persistence.edit().putString("queue", encoded).apply()
+                withContext(Dispatchers.IO) { SavedQueueStore.write(appContext, entries.map { it.mediaId }) }
+                // A clear that ran while the write was in flight must not be undone by it.
+                if (cachedQueueEntries.isEmpty()) SavedQueueStore.clear(appContext)
             }
         }
         
@@ -529,7 +531,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         if (player.mediaItemCount == 0 && previouslyHadQueue) {
             // A timeline can become empty through removal of its last item,
             // not only through clearQueue(). Never restore those deleted entries.
-            persistence.edit().remove("queue").remove("index").remove("position").apply()
+            clearSavedQueue()
         }
     }
 
@@ -603,11 +605,8 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         restoreAttempted = true
         if (pendingQueue != null || player.mediaItemCount > 0) return
         withContext(Dispatchers.IO) { hires.vppdangngoan.vthiresaudio.source.navidrome.upgradeCurrentNavidromeSource(appContext) }
-        val encoded = persistence.getString("queue", null) ?: return
+        val storedIds = withContext(Dispatchers.IO) { SavedQueueStore.read(appContext) } ?: return
         val database = MusicDatabaseProvider.get(appContext)
-        val storedIds = encoded.split('|').mapNotNull { value -> runCatching {
-            String(Base64.decode(value, Base64.NO_WRAP))
-        }.getOrNull() }
         val restored = withContext(Dispatchers.IO) {
             val tracks = loadQueueTracks(storedIds) { ids -> database.trackDao().findByUris(ids) }
             tracks.mapNotNull { track -> runCatching {
@@ -627,14 +626,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         // A user selection or clear made while the database was loading wins.
         if (pendingQueue != null) return
         if (restored.size != storedIds.size) {
-            persistence.edit()
-                .putString(
-                    "queue",
-                    restored.joinToString("|") { (track, _) ->
-                        Base64.encodeToString(track.uri.toByteArray(), Base64.NO_WRAP)
-                    },
-                )
-                .apply()
+            withContext(Dispatchers.IO) { SavedQueueStore.write(appContext, restored.map { (track, _) -> track.uri }) }
         }
         if (restored.isNotEmpty() && player.mediaItemCount == 0) {
             val restoredUris = restored.mapTo(HashSet()) { (track, _) -> track.uri }
@@ -645,8 +637,13 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             player.setMediaItems(restored.map { it.second.withQueueIdentity() }, restoredIndex, position)
             player.prepare()
         } else if (restored.isEmpty() && storedIds.isNotEmpty()) {
-            persistence.edit().remove("queue").remove("index").remove("position").apply()
+            clearSavedQueue()
         }
+    }
+
+    private fun clearSavedQueue() {
+        SavedQueueStore.clear(appContext)
+        persistence.edit().remove("index").remove("position").apply()
     }
 
     private companion object {

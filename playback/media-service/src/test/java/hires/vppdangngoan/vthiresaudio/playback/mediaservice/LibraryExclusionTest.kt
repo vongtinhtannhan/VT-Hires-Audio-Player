@@ -149,6 +149,8 @@ class LibraryExclusionTest {
             migrated.execSQL("INSERT INTO tracks(sourceId, uri, title, dateAdded, playCount, isFavorite, modifiedAt, scanGeneration, qualityCategory) VALUES(1, 'test://existing', 'Original', 123, 7, 1, 0, 0, 'Lossless')")
             MIGRATION_11_12.migrate(migrated)
             hires.vppdangngoan.vthiresaudio.core.database.MIGRATION_12_13.migrate(migrated)
+            hires.vppdangngoan.vthiresaudio.core.database.MIGRATION_13_14.migrate(migrated)
+            hires.vppdangngoan.vthiresaudio.core.database.MIGRATION_14_15.migrate(migrated)
             val fresh = expected.openHelper.writableDatabase
             assertEquals(TableInfo.read(fresh, "tracks"), TableInfo.read(migrated, "tracks"))
             assertEquals(TableInfo.read(fresh, "library_exclusions"), TableInfo.read(migrated, "library_exclusions"))

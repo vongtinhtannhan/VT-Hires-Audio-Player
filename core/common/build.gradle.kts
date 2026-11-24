@@ -9,6 +9,7 @@ dependencies {
     implementation(project(":core:model"))
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.okhttp)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:${libs.versions.coroutines.get()}")
 }
 

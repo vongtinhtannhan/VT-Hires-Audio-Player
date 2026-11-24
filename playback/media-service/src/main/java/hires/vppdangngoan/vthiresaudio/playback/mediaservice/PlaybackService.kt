@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import hires.vppdangngoan.vthiresaudio.core.database.PlaybackHistoryEntity
 import hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog
+import hires.vppdangngoan.vthiresaudio.core.common.AppLanguage
 import hires.vppdangngoan.vthiresaudio.playback.nativeaudio.UsbExclusiveRenderersFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +63,8 @@ class PlaybackService : MediaLibraryService() {
     private var recoveryUri: String? = null
     private var recoveryAttempted = false
     private var recoveryGeneration = 0L
+    private var replayGainTags = ReplayGainTags()
+    private val eqProcessor = hires.vppdangngoan.vthiresaudio.playback.nativeaudio.PcmEqualizer()
     private var lastUsbRouteStatus = ""
     private var lastUsbRouteCheckAt = 0L
     private var lastTransitionAt = 0L
@@ -83,12 +86,12 @@ class PlaybackService : MediaLibraryService() {
         override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>) {
             applyUsbAudioPolicy()
             // Registering replays every connected device; only a new one is worth announcing.
-            addedDevices.filter { knownAudioDeviceIds.add(it.id) }.firstOrNull { isExternalAudio(it) }?.let { eventNotifier.show("audio-added", "Thiết bị âm thanh đã kết nối", it.productName.toString()) }
+            addedDevices.filter { knownAudioDeviceIds.add(it.id) }.firstOrNull { isExternalAudio(it) }?.let { eventNotifier.show("audio-added", AppLanguage.text(applicationContext, "Thiết bị âm thanh đã kết nối", "Audio device connected"), it.productName.toString()) }
         }
         override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>) {
             applyUsbAudioPolicy()
             removedDevices.forEach { knownAudioDeviceIds.remove(it.id) }
-            removedDevices.firstOrNull { isExternalAudio(it) }?.let { eventNotifier.show("audio-removed", "Thiết bị âm thanh bị ngắt", it.productName.toString()) }
+            removedDevices.firstOrNull { isExternalAudio(it) }?.let { eventNotifier.show("audio-removed", AppLanguage.text(applicationContext, "Thiết bị âm thanh bị ngắt", "Audio device disconnected"), it.productName.toString()) }
         }
     }
     private val screenReceiver = object : android.content.BroadcastReceiver() {
@@ -101,7 +104,18 @@ class PlaybackService : MediaLibraryService() {
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var lastNetworkTransport: String? = null
     private val playerPreferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == UsbAudioPolicy.KEY_HIFI || key == "equalizer_enabled" || key == "equalizer_preset" || key == KEY_SKIP_SILENCE) applyUsbAudioPolicy()
+        if (key == EqualizerPresets.KEY_ENABLED) {
+            // Whether the equalizer processor is active is fixed when the sink is configured, so a
+            // switch needs the current item to be re-prepared. Gain changes apply live.
+            val wasActive = eqProcessor.isEnabled
+            applyUsbAudioPolicy()
+            if (wasActive != eqProcessor.isEnabled) restartForEqualizer()
+        } else if (key == EqualizerPresets.KEY_PRESET || key == EqualizerPresets.KEY_GAINS) {
+            // Slider drags write these keys continuously; only the equalizer needs to follow,
+            // not the whole USB route policy.
+            applyEqualizer()
+        } else if (key == UsbAudioPolicy.KEY_HIFI || key == KEY_SKIP_SILENCE) applyUsbAudioPolicy()
+        if (key == UsbAudioPolicy.KEY_HIFI || key == ReplayGain.KEY_MODE || key == ReplayGain.KEY_UNTAGGED_DB) applyReplayGain()
         if (key == UsbAudioPolicy.KEY_HIFI || key == UsbAudioPolicy.KEY_STRICT || key == UsbAudioPolicy.KEY_AAUDIO_QUEUE_BETA ||
             (key == NavidromeStreamingSettings.KEY_DATA_SAVER && ::player.isInitialized && player.currentMediaItem?.mediaId?.startsWith("navidrome://") == true)) {
             progressHandler.post {
@@ -140,7 +154,8 @@ class PlaybackService : MediaLibraryService() {
                         currentOutputName(getSystemService(AudioManager::class.java)))
                 }
             }
-            progressHandler.postDelayed(this, 5_000)
+            // Only wake while playing; onIsPlayingChanged(true) restarts it.
+            if (::player.isInitialized && player.isPlaying) progressHandler.postDelayed(this, 5_000)
         }
     }
 
@@ -178,7 +193,8 @@ class PlaybackService : MediaLibraryService() {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(30_000)
-            .setAllowCrossProtocolRedirects(true)
+            // An https:// stream must never be silently downgraded to http:// by a redirect.
+            .setAllowCrossProtocolRedirects(false)
             .setUserAgent("VT-Hires-Audio/1.0")
         // DefaultHttpDataSource alone cannot open SAF/content:// or file:// URIs.
         // DefaultDataSource delegates local content to ContentDataSource/FileDataSource
@@ -202,6 +218,7 @@ class PlaybackService : MediaLibraryService() {
                     DiagnosticLog.record(applicationContext, "aaudio-callback-beta", status)
                 },
                 hiFiEnabled = { prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false) },
+                equalizer = eqProcessor,
                 strict = { prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false) && prefs.getBoolean(UsbAudioPolicy.KEY_STRICT, false) },
                 onPcmState = { state ->
                     UsbAudioPolicy.publishPcmState(applicationContext, state)
@@ -223,10 +240,7 @@ class PlaybackService : MediaLibraryService() {
         // submitted with volume 0.  Always start an owned playback session at
         // unity gain and repair that vendor-side reset when playback starts.
         player.volume = 1f
-        val hiFiEnabled = getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE).getBoolean(UsbAudioPolicy.KEY_HIFI, false)
-        val equalizerEnabled = !hiFiEnabled && getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE).getBoolean("equalizer_enabled", false)
-        val equalizerPreset = getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE).getString("equalizer_preset", "flat") ?: "flat"
-        audioEffects.attach(player.audioSessionId, equalizerEnabled, AudioEffectsController.presetLevels(equalizerPreset))
+        applyEqualizer()
         prefs.registerOnSharedPreferenceChangeListener(playerPreferenceListener)
         player.repeatMode = prefs.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF)
         player.shuffleModeEnabled = prefs.getBoolean("shuffle_mode", false)
@@ -312,9 +326,15 @@ class PlaybackService : MediaLibraryService() {
         })
 
         player.addListener(object : Player.Listener {
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                replayGainTags = ReplayGain.tagsFrom(tracks)
+                applyReplayGain()
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val now = System.currentTimeMillis()
-                if (lastTransitionAt > 0L && now - lastTransitionAt < 1_500L) {
+                // A user skipping quickly is not a problem; only automatic back-to-back transitions are.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && lastTransitionAt > 0L && now - lastTransitionAt < 1_500L) {
                     eventNotifier.show("rapid-transition", "Đang chuyển bài liên tục", "Đã chuyển sang ${mediaItem?.mediaMetadata?.title ?: "bài tiếp theo"}; playback vẫn giữ hàng đợi.", 5_000L)
                 }
                 lastTransitionAt = now
@@ -386,6 +406,8 @@ class PlaybackService : MediaLibraryService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 DiagnosticLog.record(applicationContext, "isPlaying", "value=$isPlaying playWhenReady=${player.playWhenReady} state=${playbackStateName(player.playbackState)} pos=${player.currentPosition}")
                 if (isPlaying) {
+                    progressHandler.removeCallbacks(progressTicker)
+                    progressHandler.post(progressTicker)
                     DiagnosticLog.record(applicationContext, "audio-audit", "playerVolume=${player.volume} audioSession=${player.audioSessionId} route=$lastUsbRouteStatus")
                     ensureAudiblePlayerVolume("playback-start")
                     // AudioTrack is now live; this is the first reliable point to ask
@@ -445,7 +467,7 @@ class PlaybackService : MediaLibraryService() {
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
             .apply { if (sessionIntent != null) setSessionActivity(sessionIntent) }
             .build()
-        progressHandler.post(progressTicker)
+        if (player.isPlaying) progressHandler.post(progressTicker)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaLibrarySession
@@ -500,7 +522,14 @@ class PlaybackService : MediaLibraryService() {
                 if (previous != null && previous != transport) eventNotifier.show("network-switch", "Đã chuyển mạng", "$previous → $transport. Playback remote sẽ tiếp tục thử kết nối.")
             }
             override fun onLost(network: android.net.Network) {
-                eventNotifier.show("network-lost", "Mất kết nối mạng", "Playback remote sẽ thử kết nối lại khi mạng sẵn sàng.")
+                // Wi-Fi/cellular handovers lose the network briefly, and local playback does not care.
+                progressHandler.postDelayed({
+                    if (destroyed || !::player.isInitialized || manager.activeNetwork != null) return@postDelayed
+                    val id = player.currentMediaItem?.mediaId.orEmpty()
+                    if (id.startsWith("smb://") || id.startsWith("webdav://") || id.startsWith("navidrome://")) {
+                        eventNotifier.show("network-lost", "Mất kết nối mạng", "Playback remote sẽ thử kết nối lại khi mạng sẵn sàng.")
+                    }
+                }, 4_000L)
             }
         }
         runCatching { manager.registerDefaultNetworkCallback(callback); networkCallback = callback }
@@ -574,12 +603,9 @@ class PlaybackService : MediaLibraryService() {
             DiagnosticLog.record(this, "usb-hifi", "enabled route=${status.name} rates=${status.sampleRates.joinToString()}")
         } else {
             player.setPreferredAudioDevice(null)
-            val prefs = getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE)
-            val equalizerEnabled = prefs.getBoolean("equalizer_enabled", false)
-            val preset = prefs.getString("equalizer_preset", "flat") ?: "flat"
-            audioEffects.attach(player.audioSessionId, equalizerEnabled, AudioEffectsController.presetLevels(preset))
             DiagnosticLog.record(this, "usb-hifi", if (status.enabled) "USB DAC unavailable" else "disabled")
         }
+        applyEqualizer()
         lastUsbRouteStatus = UsbAudioPolicy.refreshRouteStatus(this)
         lastUsbRouteCheckAt = System.currentTimeMillis()
     }
@@ -680,6 +706,46 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Applies ReplayGain through the player volume. USB Hi-Fi is bit-perfect, and its sink pauses
+     * output when the volume is not exactly 1.0, so gain is never applied while it is enabled.
+     */
+    private fun applyReplayGain() {
+        if (!::player.isInitialized || destroyed) return
+        val prefs = getSharedPreferences(UsbAudioPolicy.PREFS, MODE_PRIVATE)
+        val mode = if (prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false)) ReplayGainMode.OFF
+        else ReplayGainMode.from(prefs.getString(ReplayGain.KEY_MODE, null))
+        val volume = ReplayGain.volumeFor(mode, replayGainTags, prefs.getInt(ReplayGain.KEY_UNTAGGED_DB, 0))
+        if (player.volume != volume) {
+            player.volume = volume
+            DiagnosticLog.record(applicationContext, "replaygain", "mode=${mode.key} volume=${"%.3f".format(volume)} tagged=${!replayGainTags.isEmpty}")
+        }
+    }
+
+    /**
+     * The 10-band equalizer runs in our own audio processor (it replaced the 5-band system Equalizer).
+     * It is bypassed while USB Hi-Fi is on, because it changes the samples.
+     */
+    private fun applyEqualizer() {
+        val prefs = getSharedPreferences(UsbAudioPolicy.PREFS, MODE_PRIVATE)
+        val enabled = !prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false) && prefs.getBoolean(EqualizerPresets.KEY_ENABLED, false)
+        val gains = EqualizerPresets.gainsFor(prefs.getString(EqualizerPresets.KEY_PRESET, "flat"), prefs.getString(EqualizerPresets.KEY_GAINS, null))
+        eqProcessor.update(EqualizerPresets.settings(enabled, gains))
+        audioEffects.release()
+    }
+
+    private fun restartForEqualizer() {
+        progressHandler.post {
+            if (destroyed || !::player.isInitialized || player.currentMediaItem == null) return@post
+            val resume = player.playWhenReady
+            val position = player.currentPosition
+            player.stop()
+            player.seekTo(position)
+            player.prepare()
+            player.playWhenReady = resume
+        }
+    }
+
     private fun ensureAudiblePlayerVolume(reason: String) {
         if (!::player.isInitialized || player.volume > 0.001f) return
         player.volume = 1f
@@ -688,8 +754,8 @@ class PlaybackService : MediaLibraryService() {
 
 
     private fun isAutomotiveController(packageName: String): Boolean =
-        packageName.contains("car", ignoreCase = true) || packageName.contains("automotive", ignoreCase = true) ||
-            packageName.contains("gearhead", ignoreCase = true) || packageName.contains("androidauto", ignoreCase = true)
+        packageName in AUTOMOTIVE_CONTROLLERS || packageName.startsWith("android.car") ||
+            packageName.startsWith("com.google.android.projection.") || packageName.startsWith("com.google.android.carassistant")
 
     private class AutoLibraryCallback(private val context: android.content.Context, private val service: PlaybackService) : MediaLibrarySession.Callback {
         private val rawExecutor = Executors.newSingleThreadExecutor()
@@ -777,9 +843,7 @@ class PlaybackService : MediaLibraryService() {
                 // Same snapshot PlaybackController.restoreQueue reads, so a car can resume
                 // without the app UI ever having started.
                 val prefs = context.getSharedPreferences("playback_state", android.content.Context.MODE_PRIVATE)
-                val storedIds = prefs.getString("queue", null).orEmpty().split('|').mapNotNull { value ->
-                    runCatching { String(android.util.Base64.decode(value, android.util.Base64.NO_WRAP)) }.getOrNull()
-                }.filter(String::isNotEmpty)
+                val storedIds = hires.vppdangngoan.vthiresaudio.core.common.SavedQueueStore.read(context).orEmpty()
                 val trackDao = MusicDatabaseProvider.get(context).trackDao()
                 val tracks = runBlocking { loadQueueTracks(storedIds) { ids -> trackDao.findByUris(ids) } }
                 if (tracks.isEmpty()) throw UnsupportedOperationException("No saved queue to resume")
@@ -793,7 +857,9 @@ class PlaybackService : MediaLibraryService() {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             DiagnosticLog.record(context, "media-controller", "connected package=${controller.packageName} uid=${controller.uid}")
             if (service.isAutomotiveController(controller.packageName)) {
-                service.eventNotifier.show("android-auto", "Android Auto đã kết nối", "Đang điều khiển playback từ màn hình ô tô.", 30_000L)
+                service.eventNotifier.show("android-auto",
+                    AppLanguage.text(context, "Android Auto đã kết nối", "Android Auto connected"),
+                    AppLanguage.text(context, "Đang điều khiển playback từ màn hình ô tô.", "Playback is being controlled from the car display."), 30_000L)
             }
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
                 if (controller.packageName == context.packageName) {
@@ -831,7 +897,9 @@ class PlaybackService : MediaLibraryService() {
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
             DiagnosticLog.record(context, "media-controller", "disconnected package=${controller.packageName} uid=${controller.uid}")
             if (service.isAutomotiveController(controller.packageName)) {
-                service.eventNotifier.show("android-auto", "Android Auto đã ngắt kết nối", "Playback trên thiết bị vẫn được giữ nếu còn audio focus.", 30_000L)
+                service.eventNotifier.show("android-auto",
+                    AppLanguage.text(context, "Android Auto đã ngắt kết nối", "Android Auto disconnected"),
+                    AppLanguage.text(context, "Playback trên thiết bị vẫn được giữ nếu còn audio focus.", "Playback on this device continues while it keeps audio focus."), 30_000L)
             }
         }
 
@@ -1155,6 +1223,10 @@ class PlaybackService : MediaLibraryService() {
     private companion object {
         const val ROOT_ID = "root"
         const val HISTORY_WRITE_INTERVAL_MS = 30_000L
+        val AUTOMOTIVE_CONTROLLERS = setOf(
+            "com.google.android.projection.gearhead", "com.google.android.carassistant",
+            "com.google.android.gms.car", "androidx.car.app.hosts",
+        )
         const val KEY_SKIP_SILENCE = "silence_skipping_enabled"
     }
 

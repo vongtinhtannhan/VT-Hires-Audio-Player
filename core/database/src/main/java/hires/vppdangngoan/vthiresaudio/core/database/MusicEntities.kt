@@ -1,9 +1,8 @@
-package hires.vppdangngoan.vthiresaudio.core.database
+﻿package hires.vppdangngoan.vthiresaudio.core.database
 
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import androidx.room.Fts4
 
 @Entity(tableName = "music_sources")
 data class MusicSourceEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val type: String, val rootUri: String)
@@ -14,7 +13,7 @@ data class ArtistEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val n
 @Entity(tableName = "albums", indices = [Index(value = ["title", "artistId"], unique = true)])
 data class AlbumEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title: String, val artistId: Long? = null, val year: Int? = null)
 
-@Entity(tableName = "tracks", indices = [Index(value = ["sourceId", "uri"], unique = true), Index("uri"), Index("title"), Index("albumId"), Index("artistId"), Index("folder"), Index("scanGeneration"), Index("qualityCategory")])
+@Entity(tableName = "tracks", indices = [Index(value = ["sourceId", "uri"], unique = true), Index("uri"), Index(value = ["isExcluded", "titleSort"]), Index("albumId"), Index("artistId"), Index("artworkId"), Index("lyricsId"), Index("folder"), Index("scanGeneration"), Index("qualityCategory")])
 data class TrackEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sourceId: Long,
@@ -51,14 +50,10 @@ data class TrackEntity(
     val sidecarFingerprint: String? = null,
     val originalMetadata: String? = null,
     val artistName: String? = null,
-)
-
-@Fts4(contentEntity = TrackEntity::class)
-@Entity(tableName = "tracks_fts")
-data class TrackFtsEntity(
-    val title: String,
-    val albumArtist: String?,
-    val genre: String?,
+    /** [hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey] of the title; filled by [withSortKeys]. */
+    @androidx.room.ColumnInfo(defaultValue = "''") val titleSort: String = "",
+    /** Sort keys of title, artist, album artist, genre and year, for diacritic-insensitive search. */
+    @androidx.room.ColumnInfo(defaultValue = "''") val searchKey: String = "",
 )
 
 /** Staging table used by scanners. Keeping scan bookkeeping out of tracks avoids
@@ -76,7 +71,7 @@ data class PlaylistEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val
 @Entity(tableName = "playlist_tracks", primaryKeys = ["playlistId", "trackId"])
 data class PlaylistTrackEntity(val playlistId: Long, val trackId: Long, val position: Int)
 
-@Entity(tableName = "playback_history", indices = [Index("trackId"), Index("playedAt")])
+@Entity(tableName = "playback_history", indices = [Index(value = ["trackId", "playedAt"]), Index("playedAt")])
 data class PlaybackHistoryEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val trackId: Long, val playedAt: Long, val positionMs: Long = 0, val completed: Boolean = false, val outputDevice: String? = null)
 
 @Entity(tableName = "artwork", indices = [Index(value = ["uri"], unique = true)])
@@ -87,3 +82,4 @@ data class LyricsEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val u
 
 @Entity(tableName = "lyrics_translations", primaryKeys = ["trackId", "language"])
 data class LyricsTranslationEntity(val trackId: Long, val language: String, val content: String, val updatedAt: Long = 0)
+

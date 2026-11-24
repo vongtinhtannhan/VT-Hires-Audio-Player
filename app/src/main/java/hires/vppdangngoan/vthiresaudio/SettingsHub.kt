@@ -80,6 +80,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.NavHostController
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.BarChart
@@ -159,6 +160,7 @@ enum class SettingsHubSection { LIBRARY, LYRICS, TASKS }
 fun SettingsHubScreen(
     vietnamese: Boolean,
     section: SettingsHubSection,
+    onOpenDuplicates: () -> Unit = {},
     viewModel: MainViewModel = hiltViewModel()
 ) {
     val vi = vietnamese
@@ -323,6 +325,12 @@ fun SettingsHubScreen(
                     if (vi) "Tìm và cập nhật ảnh bìa cho bài chưa có" else "Find and update artwork for tracks without it",
                     Icons.Outlined.Search, SettingsAccents.Gold,
                 ) { if (localSources.isNotEmpty()) rescanLocal(if (vi) "Đang tìm và cập nhật cover thiếu." else "Finding and updating missing covers.") }
+                SettingsDivider()
+                SettingsNavRow(
+                    if (vi) "Bài trùng" else "Duplicate songs",
+                    if (vi) "Tìm bài lưu nhiều lần và ẩn bản kém hơn" else "Find songs stored more than once and hide the weaker copies",
+                    androidx.compose.material.icons.Icons.Outlined.ContentCopy, SettingsAccents.Violet,
+                ) { onOpenDuplicates() }
             }
         }
 
@@ -333,6 +341,7 @@ fun SettingsHubScreen(
         ) {
             LyricsFontSettings(vi)
             FloatingLyricsSettings(vi)
+            LyricsProviderSettings(vi)
 
             SettingsSectionLabel(if (vi) "Bản dịch" else "Translation")
             SettingsGroup {
@@ -546,6 +555,9 @@ fun PlaybackSettingsScreen(vietnamese: Boolean) {
     val playerPrefs = androidx.compose.runtime.remember { context.getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE) }
     var equalizerEnabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(playerPrefs.getBoolean("equalizer_enabled", false)) }
     var equalizerPreset by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(playerPrefs.getString("equalizer_preset", "flat") ?: "flat") }
+    var eqGains by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(hires.vppdangngoan.vthiresaudio.playback.mediaservice.EqualizerPresets.gainsFor(equalizerPreset, playerPrefs.getString(hires.vppdangngoan.vthiresaudio.playback.mediaservice.EqualizerPresets.KEY_GAINS, null))) }
+    var replayGainMode by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(playerPrefs.getString(hires.vppdangngoan.vthiresaudio.playback.mediaservice.ReplayGainSettings.KEY_MODE, "off") ?: "off") }
+    var replayGainUntagged by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(playerPrefs.getInt(hires.vppdangngoan.vthiresaudio.playback.mediaservice.ReplayGainSettings.KEY_UNTAGGED_DB, 0)) }
     var silenceSkippingEnabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(playerPrefs.getBoolean("silence_skipping_enabled", false)) }
     var usbHiFiEnabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(playerPrefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false)) }
     var usbStrictEnabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(playerPrefs.getBoolean(UsbAudioPolicy.KEY_STRICT, false)) }
@@ -577,9 +589,69 @@ fun PlaybackSettingsScreen(vietnamese: Boolean) {
             SettingsDivider()
             SettingsBlock {
                 Text("Preset", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SettingsSegmented(listOf("flat" to "Flat", "bass" to "Bass", "vocal" to "Vocal"), equalizerPreset, enabled = !usbHiFiEnabled && equalizerEnabled) {
-                    equalizerPreset = it; playerPrefs.edit().putString("equalizer_preset", it).apply()
+                SettingsSegmented(
+                    listOf("flat" to "Flat", "bass" to "Bass", "vocal" to "Vocal", "treble" to "Treble", "custom" to (if (vi) "Tùy chỉnh" else "Custom")),
+                    equalizerPreset, enabled = !usbHiFiEnabled && equalizerEnabled,
+                ) { preset ->
+                    val presets = hires.vppdangngoan.vthiresaudio.playback.mediaservice.EqualizerPresets
+                    equalizerPreset = preset
+                    if (preset == presets.CUSTOM) playerPrefs.edit().putString(presets.KEY_PRESET, preset).putString(presets.KEY_GAINS, presets.serialize(eqGains)).apply()
+                    else { eqGains = presets.gainsFor(preset, null); playerPrefs.edit().putString(presets.KEY_PRESET, preset).apply() }
                 }
+            }
+            SettingsDivider()
+            SettingsBlock {
+                val presets = hires.vppdangngoan.vthiresaudio.playback.mediaservice.EqualizerPresets
+                Text(
+                    if (vi) "Kéo từng băng tần để tự chỉnh; âm lượng tổng được tự giảm khi tăng để tránh méo tiếng. Bật hoặc tắt equalizer có hiệu lực ngay, hơi ngắt tiếng một nhịp."
+                    else "Drag a band to shape the sound; the overall level drops automatically when you boost, so it cannot clip. Switching the equalizer on or off takes effect at once with a brief gap.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                presets.LABELS.forEachIndexed { index, label ->
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(label, Modifier.width(58.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        androidx.compose.material3.Slider(
+                            value = eqGains[index],
+                            onValueChange = { value ->
+                                val updated = eqGains.toMutableList().also { it[index] = kotlin.math.round(value) }
+                                eqGains = updated
+                                equalizerPreset = presets.CUSTOM
+                                playerPrefs.edit().putString(presets.KEY_PRESET, presets.CUSTOM).putString(presets.KEY_GAINS, presets.serialize(updated)).apply()
+                            },
+                            valueRange = presets.MIN_GAIN_DB..presets.MAX_GAIN_DB,
+                            steps = (presets.MAX_GAIN_DB - presets.MIN_GAIN_DB).toInt() - 1,
+                            enabled = !usbHiFiEnabled && equalizerEnabled,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("%+d dB".format(eqGains[index].toInt()), Modifier.width(58.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        SettingsSectionLabel(if (vi) "Chuẩn hóa âm lượng" else "Volume normalization")
+        SettingsGroup {
+            SettingsBlock {
+                Text("ReplayGain", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (usbHiFiEnabled) (if (vi) "Tạm tắt vì USB Hi-Fi đang bật để giữ nguyên tín hiệu"
+                    else "Disabled while USB Hi-Fi keeps the signal untouched")
+                    else (if (vi) "Đọc thẻ ReplayGain trong file và chỉ giảm âm lượng bài quá to; bài nhỏ giữ nguyên, không bao giờ gây méo tiếng"
+                    else "Reads the ReplayGain tags in the file and only turns loud tracks down; quiet tracks stay as they are, so it never clips"),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingsSegmented(
+                    listOf("off" to (if (vi) "Tắt" else "Off"), "track" to (if (vi) "Theo bài" else "Track"), "album" to (if (vi) "Theo album" else "Album")),
+                    replayGainMode, enabled = !usbHiFiEnabled,
+                ) { replayGainMode = it; playerPrefs.edit().putString(hires.vppdangngoan.vthiresaudio.playback.mediaservice.ReplayGainSettings.KEY_MODE, it).apply() }
+            }
+            SettingsDivider()
+            SettingsBlock {
+                Text(if (vi) "Bài không có thẻ ReplayGain" else "Tracks without a ReplayGain tag", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SettingsSegmented(
+                    listOf("0" to "0 dB", "-3" to "−3 dB", "-6" to "−6 dB"),
+                    replayGainUntagged.toString(), enabled = !usbHiFiEnabled && replayGainMode != "off",
+                ) { replayGainUntagged = it.toInt(); playerPrefs.edit().putInt(hires.vppdangngoan.vthiresaudio.playback.mediaservice.ReplayGainSettings.KEY_UNTAGGED_DB, it.toInt()).apply() }
             }
         }
 
@@ -622,7 +694,9 @@ fun AppearanceSettingsScreen(
     visualMode: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
     onVietnameseChange: (Boolean) -> Unit,
-    onVisualModeChange: (Boolean) -> Unit
+    onVisualModeChange: (Boolean) -> Unit,
+    dynamicColor: Boolean = false,
+    onDynamicColorChange: (Boolean) -> Unit = {},
 ) {
     val vi = vietnamese
     SettingsPage(
@@ -642,6 +716,15 @@ fun AppearanceSettingsScreen(
                 visualMode,
                 onCheckedChange = onVisualModeChange,
             )
+            SettingsDivider()
+            val dynamicSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+            SettingsSwitchRow(
+                if (vi) "Màu động (Material You)" else "Dynamic color (Material You)",
+                if (dynamicSupported) (if (vi) "Lấy màu từ hình nền của hệ thống thay cho bảng màu của ứng dụng" else "Use colors from the system wallpaper instead of the app palette")
+                else (if (vi) "Cần Android 12 trở lên" else "Requires Android 12 or newer"),
+                checked = dynamicSupported && dynamicColor,
+                enabled = dynamicSupported,
+            ) { onDynamicColorChange(it) }
         }
 
         SettingsSectionLabel(if (vi) "Ngôn ngữ" else "Language")

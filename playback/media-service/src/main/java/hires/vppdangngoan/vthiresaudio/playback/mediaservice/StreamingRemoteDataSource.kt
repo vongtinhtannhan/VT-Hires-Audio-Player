@@ -68,10 +68,9 @@ internal class StreamingRemoteDataSource(private val context: Context, private v
             val sourceId = requireNotNull(dataSpec.uri.toString().removePrefix("webdav://").substringBefore('/').toLongOrNull())
             val path = dataSpec.uri.toString().removePrefix("webdav://").substringAfter('/', "")
             val request = RemoteMusicSourceResolver.webDavRequest(context, sourceId, path)
-            active = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(10_000).setReadTimeoutMs(15_000)
-                .setDefaultRequestProperties(request.headers.toMultimap().mapValues { it.value.joinToString(",") })
-                .createDataSource().also { source -> listeners.forEach(source::addTransferListener) }
+            // OkHttp rather than DefaultHttpDataSource so a certificate the user pinned is honoured.
+            active = OkHttpRangeDataSource(WebDavPlaybackClients.client(context, request.url), request)
+                .also { source -> listeners.forEach(source::addTransferListener) }
             dataSpec.withUri(Uri.parse(request.url.toString()))
         } else {
             active = if (dataSpec.uri.scheme == "smb") SmbStreamingDataSource(context).also { source -> listeners.forEach(source::addTransferListener) } else upstream

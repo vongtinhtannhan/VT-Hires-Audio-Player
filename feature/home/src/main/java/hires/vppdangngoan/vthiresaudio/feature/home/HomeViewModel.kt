@@ -8,6 +8,7 @@ import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import hires.vppdangngoan.vthiresaudio.core.database.LibraryCategoryStats
 import hires.vppdangngoan.vthiresaudio.core.database.ArtworkEntity
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
+import hires.vppdangngoan.vthiresaudio.core.database.throttleLatest
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,12 +25,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val libraryDao = database.libraryDao()
     private val artworkDao = database.artworkDao()
     
-    val mostPlayed = trackDao.observeMostPlayed().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val recentlyAdded = trackDao.observeRecentlyAdded().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val recentlyPlayed = trackDao.observeHistoryPreview(50).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val unplayed = trackDao.observeUnplayed().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val recentlyAddedAlbums = libraryDao.observeRecentlyAddedAlbums(20).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val favorites = trackDao.observeFavoritePreview(50).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val mostPlayed = trackDao.observeMostPlayed().throttleLatest(THROTTLE_MS).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recentlyAdded = trackDao.observeRecentlyAdded().throttleLatest(THROTTLE_MS).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recentlyPlayed = trackDao.observeHistoryPreview(50).throttleLatest(THROTTLE_MS).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val unplayed = trackDao.observeUnplayed().throttleLatest(THROTTLE_MS).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recentlyAddedAlbums = libraryDao.observeRecentlyAddedAlbums(20).throttleLatest(THROTTLE_MS).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val favorites = trackDao.observeFavoritePreview(50).throttleLatest(THROTTLE_MS).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     
     private val prefs = application.getSharedPreferences("home_stats_cache", Context.MODE_PRIVATE)
     
@@ -40,7 +41,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         loadCachedStats()
         viewModelScope.launch {
             _categoryStats.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { observed ->
-            if (observed) libraryDao.observeCategoryStats().collectLatest { stats ->
+            if (observed) libraryDao.observeCategoryStats().throttleLatest(THROTTLE_MS).collectLatest { stats ->
                 _categoryStats.value = stats
                 val serialized = stats.joinToString(";") {
                     "${it.category}|${it.sizeBytes ?: 0}|${it.trackCount}|${it.albumCount}|${it.playCount ?: 0}"
@@ -92,4 +93,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun tracksForAlbum(albumId: Long): List<TrackEntity> = trackDao.getByAlbumId(albumId)
 
     suspend fun artworkForId(id: Long?): ArtworkEntity? = id?.let { artworkDao.findById(it) }
+
+    private companion object { const val THROTTLE_MS = 750L }
 }

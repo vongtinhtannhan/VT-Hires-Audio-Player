@@ -1,9 +1,9 @@
-package hires.vppdangngoan.vthiresaudio.core.database
+﻿package hires.vppdangngoan.vthiresaudio.core.database
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, TrackFtsEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 13, exportSchema = true)
+@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 15, exportSchema = true)
 abstract class MusicDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun libraryDao(): LibraryDao
@@ -128,4 +128,51 @@ val MIGRATION_12_13 = androidx.room.migration.Migration(12, 13) { database ->
     normalizeMetadataIdentities(database)
     database.execSQL("DROP VIEW IF EXISTS library_tracks")
     database.execSQL("CREATE VIEW `library_tracks` AS SELECT * FROM tracks WHERE isExcluded = 0")
+}
+
+/**
+ * The `tracks_fts` table and its four sync triggers were never queried (search uses GLOB) yet
+ * ran on every `UPDATE tracks`. Drop them, and index the two columns that orphan cleanup scans.
+ */
+val MIGRATION_13_14 = androidx.room.migration.Migration(13, 14) { database ->
+    listOf("BEFORE_UPDATE", "BEFORE_DELETE", "AFTER_UPDATE", "AFTER_INSERT").forEach { suffix ->
+        database.execSQL("DROP TRIGGER IF EXISTS room_fts_content_sync_tracks_fts_$suffix")
+    }
+    database.execSQL("DROP TABLE IF EXISTS `tracks_fts`")
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_artworkId` ON `tracks` (`artworkId`)")
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_lyricsId` ON `tracks` (`lyricsId`)")
+}
+
+
+/**
+ * SQLite's NOCASE folds only ASCII, so title order and search were wrong for Vietnamese and could not
+ * use an index. Store a folded sort key and a search key, index the sort order, and replace the
+ * history index with one that covers "latest play per track".
+ */
+val MIGRATION_14_15 = androidx.room.migration.Migration(14, 15) { database ->
+    database.execSQL("ALTER TABLE tracks ADD COLUMN titleSort TEXT NOT NULL DEFAULT ''")
+    database.execSQL("ALTER TABLE tracks ADD COLUMN searchKey TEXT NOT NULL DEFAULT ''")
+    class Row(val id: Long, val title: String, val artist: String?, val albumArtist: String?, val genre: String?, val year: Int?)
+    val rows = ArrayList<Row>()
+    database.query("SELECT id, title, artistName, albumArtist, genre, year FROM tracks").use { cursor ->
+        while (cursor.moveToNext()) rows += Row(
+            cursor.getLong(0), cursor.getString(1),
+            if (cursor.isNull(2)) null else cursor.getString(2), if (cursor.isNull(3)) null else cursor.getString(3),
+            if (cursor.isNull(4)) null else cursor.getString(4), if (cursor.isNull(5)) null else cursor.getInt(5),
+        )
+    }
+    val update = database.compileStatement("UPDATE tracks SET titleSort = ?, searchKey = ? WHERE id = ?")
+    try {
+        rows.forEach { row ->
+            update.clearBindings()
+            update.bindString(1, hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(row.title))
+            update.bindString(2, searchKeyOf(row.title, row.artist, row.albumArtist, row.genre, row.year))
+            update.bindLong(3, row.id)
+            update.executeUpdateDelete()
+        }
+    } finally { update.close() }
+    database.execSQL("DROP INDEX IF EXISTS `index_tracks_title`")
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isExcluded_titleSort` ON `tracks` (`isExcluded`, `titleSort`)")
+    database.execSQL("DROP INDEX IF EXISTS `index_playback_history_trackId`")
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_history_trackId_playedAt` ON `playback_history` (`trackId`, `playedAt`)")
 }

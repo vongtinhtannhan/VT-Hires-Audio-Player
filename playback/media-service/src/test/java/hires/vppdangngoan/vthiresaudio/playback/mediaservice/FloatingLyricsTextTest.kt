@@ -17,6 +17,10 @@ class FloatingLyricsTextTest {
         assertEquals("One\nTwo", FloatingLyricsText.display(FloatingLyricsText.parse("One\n\nTwo"), 0))
         assertNull(FloatingLyricsText.display(FloatingLyricsText.parse(""), 5000))
     }
+    @Test fun enhancedLrcWordTagsNeverShowAsText() {
+        val lines = FloatingLyricsText.parse("[00:01.00]<00:01.00>Hel<00:01.30>lo <00:01.80>world")
+        assertEquals("Hello world", FloatingLyricsText.display(lines, 1500))
+    }
     @Test fun stylesClampSizeAndTransparencyAndRejectInvalidColors() {
         assertEquals(FloatingLyricsStyle(120, 100, "#FFFFFF"), FloatingLyricsStyle(999, 101, "invalid").normalized())
         assertEquals(FloatingLyricsStyle(12, 0, "#a1b2c3"), FloatingLyricsStyle(0, -1, "#a1b2c3").normalized())

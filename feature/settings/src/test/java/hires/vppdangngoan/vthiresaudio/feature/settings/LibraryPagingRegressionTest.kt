@@ -19,6 +19,49 @@ class LibraryPagingRegressionTest {
         RuntimeEnvironment.getApplication(), MusicDatabase::class.java,
     ).build()
 
+    @Test fun sortKeyFoldsCaseAndVietnameseDiacritics() {
+        assertEquals("anh duong", hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey("  Ánh   ĐƯỜNG "))
+        assertEquals("", hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(null))
+        // Precomposed and decomposed input give the same key.
+        assertEquals(
+            hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey("Việt"),
+            hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(java.text.Normalizer.normalize("Việt", java.text.Normalizer.Form.NFD)),
+        )
+    }
+
+    @Test fun vietnameseTitlesSortAndSearchWithoutDiacritics() = runBlocking {
+        val db = database()
+        try {
+            db.trackDao().upsertAll(listOf("Zoo", "Ánh", "anh trăng", "Đêm", "Ba").mapIndexed { index, title ->
+                TrackEntity(sourceId = 1, uri = "vi:$index", title = title, artistName = "Nghệ sĩ Việt")
+            })
+            val dao = db.trackDao()
+            val ordered = dao.getFilteredPlaybackTracks("all", "all", "").map { it.title }
+            assertEquals(listOf("Ánh", "anh trăng", "Ba", "Đêm", "Zoo"), ordered)
+            assertEquals(listOf("Ánh", "anh trăng"), dao.getFilteredPlaybackTracks("all", "all", "anh").map { it.title })
+            assertEquals(listOf("Đêm"), dao.getFilteredPlaybackTracks("all", "all", "DEM").map { it.title })
+            assertEquals(5, dao.getFilteredPlaybackTracks("all", "all", "viet").size)
+            val buckets = dao.observeFilteredLetterBuckets("all", "all", "").first()
+            assertEquals(listOf("A" to 2, "B" to 1, "D" to 1, "Z" to 1), buckets.map { it.letter to it.count })
+        } finally { db.close() }
+    }
+
+    @Test fun songOrderUsesTheSortIndexInsteadOfASort() {
+        val db = database()
+        try {
+            val plan = buildString {
+                db.openHelper.readableDatabase.query(
+                    "EXPLAIN QUERY PLAN SELECT tracks.* FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId " +
+                        "WHERE (? = 'all' OR LOWER(music_sources.type) = LOWER(?)) AND (? = 'all' OR LOWER(tracks.qualityCategory) = LOWER(?)) " +
+                        "AND (? = '' OR tracks.searchKey GLOB ?) ORDER BY tracks.titleSort, tracks.id LIMIT 100 OFFSET 5000",
+                    arrayOf("all", "all", "all", "all", "", "*"),
+                ).use { cursor -> while (cursor.moveToNext()) appendLine(cursor.getString(cursor.getColumnCount() - 1)) }
+            }
+            assertFalse("Full sort in plan:\n$plan", plan.contains("TEMP B-TREE"))
+            assertTrue("Sort index not used:\n$plan", plan.contains("index_tracks_isExcluded_titleSort"))
+        } finally { db.close() }
+    }
+
     @Test fun placeholderJumpReachesRowsBeyondLoadedPages() = runBlocking {
         val db = database()
         try {
@@ -71,7 +114,8 @@ class LibraryPagingRegressionTest {
                 }
                 val expectedPositions = mutableMapOf<Char, Int>()
                 playback.forEachIndexed { index, track ->
-                    val initial = track.title.firstOrNull()?.uppercaseChar() ?: '#'
+                    // Letters fold diacritics now: "Éclair" is under E and "Đường" under D.
+                    val initial = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(track.title).firstOrNull()?.uppercaseChar() ?: '#'
                     expectedPositions.putIfAbsent(if (initial in 'A'..'Z') initial else '#', index)
                 }
                 assertEquals(expectedPositions, actualPositions)

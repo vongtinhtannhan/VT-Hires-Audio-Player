@@ -2,7 +2,6 @@ package hires.vppdangngoan.vthiresaudio
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
-import hires.vppdangngoan.vthiresaudio.ui.theme.neumorphism
 
 
 import android.os.Bundle
@@ -12,7 +11,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.hilt.navigation.compose.hiltViewModel
-import hires.vppdangngoan.vthiresaudio.MainViewModel
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -186,7 +184,8 @@ class MainActivity : ComponentActivity() {
             var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
             var vietnamese by remember { mutableStateOf(prefs.getBoolean("vietnamese", true)) }
             var visualMode by remember { mutableStateOf(prefs.getBoolean("visual_mode", false)) }
-            VTHiresAudioPlayerTheme(darkTheme = darkTheme, visualMode = visualMode) {
+            var dynamicColor by remember { mutableStateOf(prefs.getBoolean("dynamic_color", false)) }
+            VTHiresAudioPlayerTheme(darkTheme = darkTheme, visualMode = visualMode, dynamicColor = dynamicColor) {
                 val context = LocalContext.current
                 val controller = playbackController
                 val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -362,11 +361,13 @@ class MainActivity : ComponentActivity() {
                         val setDark: (Boolean) -> Unit = { darkTheme = it; prefs.edit().putBoolean("dark_theme", it).apply() }
                         val setVietnamese: (Boolean) -> Unit = { vietnamese = it; prefs.edit().putBoolean("vietnamese", it).apply() }
                         val setVisual: (Boolean) -> Unit = { visualMode = it; prefs.edit().putBoolean("visual_mode", it).apply() }
+                        val setDynamic: (Boolean) -> Unit = { dynamicColor = it; prefs.edit().putBoolean("dynamic_color", it).apply() }
                         composable(SettingsRoutes.ROOT) { SettingsOverviewScreen(vietnamese, darkTheme, navController) }
-                        composable(SettingsRoutes.APPEARANCE, deepLinks = listOf(navDeepLink { uriPattern = "vthires://settings/appearance" })) { SettingsSubpage(settingsLabel(), settingsBack) { AppearanceSettingsScreen(vietnamese, darkTheme, visualMode, setDark, setVietnamese, setVisual) } }
+                        composable(SettingsRoutes.APPEARANCE, deepLinks = listOf(navDeepLink { uriPattern = "vthires://settings/appearance" })) { SettingsSubpage(settingsLabel(), settingsBack) { AppearanceSettingsScreen(vietnamese, darkTheme, visualMode, setDark, setVietnamese, setVisual, dynamicColor, setDynamic) } }
                         composable(SettingsRoutes.PLAYBACK) { SettingsSubpage(settingsLabel(), settingsBack) { PlaybackSettingsScreen(vietnamese) } }
                         composable(SettingsRoutes.AUDIO_OUTPUT) { SettingsSubpage(settingsLabel(), settingsBack) { AudioOutputScreen() } }
-                        composable(SettingsRoutes.LIBRARY) { SettingsSubpage(settingsLabel(), settingsBack) { SettingsHubScreen(vietnamese, SettingsHubSection.LIBRARY) } }
+                        composable(SettingsRoutes.LIBRARY) { SettingsSubpage(settingsLabel(), settingsBack) { SettingsHubScreen(vietnamese, SettingsHubSection.LIBRARY, onOpenDuplicates = { navController.navigate(SettingsRoutes.DUPLICATES) { launchSingleTop = true } }) } }
+                        composable(SettingsRoutes.DUPLICATES) { SettingsSubpage(settingsLabel(), settingsBack) { hires.vppdangngoan.vthiresaudio.feature.library.DuplicateReviewScreen(vietnamese) } }
                         composable(SettingsRoutes.SOURCES) { SettingsSubpage(settingsLabel(), settingsBack) { MusicSourcesOverviewScreen(vietnamese, navController) } }
                         composable(SettingsRoutes.NAVIDROME) { SettingsSubpage(serversLabel(), settingsBack) { NavidromeSettingsScreen() } }
                         composable(SettingsRoutes.SMB) { SettingsSubpage(serversLabel(), settingsBack) { RemoteSourcesScreen(protocol = "smb") } }

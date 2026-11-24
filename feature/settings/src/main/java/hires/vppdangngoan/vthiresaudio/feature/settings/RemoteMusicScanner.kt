@@ -80,13 +80,13 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
     }
 
     suspend fun directories(config: RemoteSourceConfig): List<String> = when (config.type.lowercase()) {
-        "webdav" -> WebDavClient(config).use { it.rootFolders() }
+        "webdav" -> WebDavClient(context, config).use { it.rootFolders() }
         else -> client(config).use { remote -> remote.list().filter { it.directory }.map { it.path }.distinct().sorted() }
     }
 
     suspend fun smbRootFolders(config: RemoteSourceConfig): List<String> {
         require(config.type.equals("smb", true)) { "Nguồn không phải SMB" }
-        return SmbRemoteClient(config.copy(share = "", path = "")).use { it.rootFolders() }
+        return SmbRemoteClient(context, config.copy(share = "", path = "")).use { it.rootFolders() }
     }
 
     suspend fun scan(config: RemoteSourceConfig, slowMode: Boolean = true, isPaused: suspend () -> Boolean = { false }, progress: suspend (RemoteScanProgress) -> Unit): Int {
@@ -126,11 +126,18 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                 }
                 progress(RemoteScanProgress(completed, audio.size, imported, skipped, detail))
             }
+            // Each write re-runs every observed query, so rows and "seen" markers go in batches.
+            val pendingTracks = mutableListOf<TrackEntity>()
+            val pendingSeen = mutableListOf<ScanSeenEntity>()
+            suspend fun flushPending() {
+                if (pendingTracks.isNotEmpty()) { database.trackDao().upsertAll(pendingTracks.toList()); pendingTracks.clear() }
+                if (pendingSeen.isNotEmpty()) { database.trackDao().recordSeenBatch(pendingSeen.toList()); pendingSeen.clear() }
+            }
             audio.forEachIndexed { index, entry ->
+                if (pendingTracks.size + pendingSeen.size >= 100) flushPending()
                 while (isPaused()) delay(400)
-                if (slowMode && !bulkMode) delay(35)
                 val uri = "${config.type.lowercase()}://${config.sourceId}/${entry.path.trimStart('/')}"
-                database.trackDao().recordSeen(ScanSeenEntity(config.sourceId, uri, generation))
+                pendingSeen += ScanSeenEntity(config.sourceId, uri, generation)
                 val existing = database.trackDao().findBySourceUri(config.sourceId, uri)
                 val artworkReady = existing?.artworkId?.let { artworkId ->
                     database.artworkDao().findById(artworkId)?.let { artwork -> ArtworkFileStore.displayModel(artwork) != null }
@@ -152,6 +159,8 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                     reportProgress(index, entry.path.substringAfterLast('/'))
                     return@forEachIndexed
                 }
+                // Rest only before real network reads; unchanged files above cost no sleep.
+                if (slowMode && !bulkMode) delay(35)
                 val job = currentCoroutineContext()[kotlinx.coroutines.Job]
                 val data = RangeMetadataSource(entry.size, { job?.ensureActive() }) { offset, count -> remote.range(entry.path, offset, count) }
                 try {
@@ -212,7 +221,7 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                             ?: (if (entry.path.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("ogg", "opus")) runCatching { remote.open(entry.path).use { input -> hires.vppdangngoan.vthiresaudio.core.common.OggArtworkReader.read(input) { android.util.Base64.decode(it, android.util.Base64.DEFAULT) } } }.getOrNull() else null)
                             ?: folderCover?.let { cover -> remote.open(cover.path).use { it.readBytesLimited(MAX_ARTWORK_BYTES) } }
                         val artworkId = coverBytes?.let { database.artworkDao().upsert(ArtworkFileStore.save(context, it, "image/jpeg")) } ?: existing?.artworkId
-                        database.trackDao().upsert(TrackEntity(
+                        pendingTracks += TrackEntity(
                             id = existing?.id ?: 0, sourceId = config.sourceId, uri = uri,
                             title = meta(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: base,
                             albumId = albumId, artistId = artistId, artistName = artistName, albumArtist = albumArtist,
@@ -234,7 +243,7 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                             modifiedAt = entry.modified, scanGeneration = generation, folder = folder.substringAfterLast('/').ifBlank { null },
                             metadataVersion = if (data.budgetExceeded) 0 else hires.vppdangngoan.vthiresaudio.core.model.MetadataText.VERSION,
                             sidecarFingerprint = fingerprint,
-                        ))
+                        )
                         imported++
                         reportProgress(index, entry.path.substringAfterLast('/'))
                     } finally { retriever.release() }
@@ -246,12 +255,13 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                         title = entry.path.substringAfterLast('/').substringBeforeLast('.'),
                         codec = entry.path.substringAfterLast('.').uppercase(Locale.ROOT),
                         folder = entry.path.substringBeforeLast('/', "").substringAfterLast('/').ifBlank { null })
-                    database.trackDao().upsert(fallback.copy(fileSize = entry.size, modifiedAt = entry.modified,
-                        scanGeneration = generation, metadataVersion = 0, sidecarFingerprint = fingerprint))
+                    pendingTracks += fallback.copy(fileSize = entry.size, modifiedAt = entry.modified,
+                        scanGeneration = generation, metadataVersion = 0, sidecarFingerprint = fingerprint)
                     imported++
                     reportProgress(index, entry.path.substringAfterLast('/'))
                 } finally { data.close() }
             }
+            flushPending()
             database.trackDao().deleteNotSeen(config.sourceId, generation)
             database.trackDao().clearSeen(config.sourceId)
             LibraryMutationGate.afterWrites {
@@ -265,8 +275,8 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
     }
 
     private fun client(config: RemoteSourceConfig): RemoteClient = when (config.type.lowercase()) {
-        "webdav" -> WebDavClient(config)
-        "smb" -> SmbRemoteClient(config)
+        "webdav" -> WebDavClient(context, config)
+        "smb" -> SmbRemoteClient(context, config)
         else -> error("Nguồn không được hỗ trợ: ${config.type}")
     }
 
@@ -298,17 +308,19 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
     }
 }
 
-private class WebDavClient(private val config: RemoteSourceConfig) : RemoteClient {
-    private val http = OkHttpClient.Builder()
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .callTimeout(180, TimeUnit.SECONDS)
-        .build()
+private class WebDavClient(private val appContext: Context, private val config: RemoteSourceConfig) : RemoteClient {
+    private val base = normalizeBase(config.server, config.path)
+    // Pinned certificate (if the user trusted one) and no redirect to another origin: see WebDavTls.
+    private val http = hires.vppdangngoan.vthiresaudio.core.common.WebDavTls.hardened(
+        appContext, base.toHttpUrl(),
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .callTimeout(180, TimeUnit.SECONDS),
+    ).build()
     // callTimeout also covers the response body, so whole-file reads must not inherit it.
     private val downloadHttp = http.newBuilder().callTimeout(0, TimeUnit.SECONDS).build()
-    private val base = normalizeBase(config.server, config.path)
     private val auth = Credentials.basic(config.username, config.password)
     // Keep the exact href returned by the server. Some NAS WebDAV servers use a
     // non-standard encoding for Unicode folder names, so rebuilding it loses the resource.
@@ -328,27 +340,23 @@ private class WebDavClient(private val config: RemoteSourceConfig) : RemoteClien
     fun rootFolders(): List<String> {
         val request = Request.Builder().url(base).header("Authorization", auth).header("Depth", "1")
             .method("PROPFIND", propfindBody).build()
-        http.newCall(request).execute().use { response ->
+        val entries = http.newCall(request).execute().use { response ->
             check(response.code / 100 == 2) { "WebDAV ${response.code}: ${response.message}" }
-            val body = response.body?.string().orEmpty()
-            val baseUrl = base.toHttpUrl()
-            val basePath = baseUrl.encodedPath.trimEnd('/')
-            return Regex("(?is)<(?:[\\w.-]+:)?response\\b.*?</(?:[\\w.-]+:)?response\\s*>").findAll(body)
-                .mapNotNull { match ->
-                    val item = match.value
-                    if (!Regex("(?is)<(?:[\\w.-]+:)?collection\\b").containsMatchIn(item)) return@mapNotNull null
-                    val href = Regex("(?is)<(?:[\\w.-]+:)?href\\b[^>]*>(.*?)</(?:[\\w.-]+:)?href\\s*>")
-                        .find(item)?.groupValues?.get(1)?.trim()?.replace("&amp;", "&") ?: return@mapNotNull null
-                    val url = webDavResource(baseUrl, baseUrl, href)
-                    val relative = Uri.decode(url.encodedPath.removePrefix(basePath).trim('/'))
-                    relative.takeIf { it.isNotBlank() }
-                }.distinct().sorted().toList()
+            parseMultiStatus(response.body?.charStream() ?: error("WebDAV trả về dữ liệu rỗng"))
         }
+        val baseUrl = base.toHttpUrl()
+        val basePath = baseUrl.encodedPath.trimEnd('/')
+        return entries.asSequence().filter { it.isCollection }.mapNotNull { entry ->
+            val url = webDavResource(baseUrl, baseUrl, entry.href)
+            Uri.decode(url.encodedPath.removePrefix(basePath).trim('/')).takeIf { it.isNotBlank() }
+        }.distinct().sorted().toList()
     }
 
     override fun list(): List<RemoteEntry> {
         val found = mutableListOf<RemoteEntry>()
         val visited = mutableSetOf<String>()
+        val baseUrl = base.toHttpUrl()
+        val basePath = baseUrl.encodedPath.trimEnd('/')
         fun visit(requestUrl: okhttp3.HttpUrl, relative: String, depth: Int) {
             check(depth <= MAX_REMOTE_DEPTH) { "Cây thư mục WebDAV sâu quá giới hạn" }
             val visitKey = requestUrl.newBuilder().fragment(null).build().toString()
@@ -357,38 +365,27 @@ private class WebDavClient(private val config: RemoteSourceConfig) : RemoteClien
             val url = collectionUrl(requestUrl)
             val request = Request.Builder().url(url).header("Authorization", auth).header("Depth", "1")
                 .method("PROPFIND", propfindBody).build()
-            http.newCall(request).execute().use { response ->
+            // Parsed while the body streams in, and the connection is released before descending.
+            val responses = http.newCall(request).execute().use { response ->
                 check(response.code / 100 == 2) { "WebDAV ${response.code}: ${response.message} tại $url" }
-                val body = response.body?.string()?.trimStart().orEmpty()
-                check(body.isNotBlank()) { "WebDAV trả về dữ liệu rỗng" }
-                val responseBlocks = Regex("(?is)<(?:[\\w.-]+:)?response\\b.*?</(?:[\\w.-]+:)?response\\s*>").findAll(body)
-                var foundResponse = false
-                responseBlocks.forEach { match ->
-                    foundResponse = true
-                    val item = match.value
-                    val href = Regex("(?is)<(?:[\\w.-]+:)?href\\b[^>]*>(.*?)</(?:[\\w.-]+:)?href\\s*>").find(item)?.groupValues?.get(1)
-                        ?.trim()?.replace("&amp;", "&") ?: return@forEach
-                    // WebDAV servers commonly return either an absolute URL or a relative href.
-                    val hrefUrl = webDavResource(base.toHttpUrl(), url, href)
-                    val basePath = base.toHttpUrl().encodedPath.trimEnd('/')
-                    val hrefPath = hrefUrl.encodedPath
-                    if (hrefPath != basePath && !hrefPath.startsWith("$basePath/")) return@forEach
-                    val path = Uri.decode(hrefPath.removePrefix(basePath).trim('/'))
-                    if (path.isBlank() || path.trimEnd('/') == relative.trim('/')) return@forEach
-                    val directory = Regex("(?is)<(?:[\\w.-]+:)?collection\\b").containsMatchIn(item)
-                    val size = Regex("(?is)<(?:[\\w.-]+:)?getcontentlength\\b[^>]*>(.*?)</(?:[\\w.-]+:)?getcontentlength\\s*>")
-                        .find(item)?.groupValues?.get(1)?.trim()?.toLongOrNull() ?: 0
-                    val modified = Regex("(?is)<(?:[\\w.-]+:)?getlastmodified\\b[^>]*>(.*?)</(?:[\\w.-]+:)?getlastmodified\\s*>")
-                        .find(item)?.groupValues?.get(1)?.trim()?.let(::parseHttpDate) ?: 0L
-                    val clean = path.trimEnd('/')
-                    found += RemoteEntry(clean, size, directory, modified)
-                    resourceUrls[clean] = hrefUrl
-                    if (directory) visit(hrefUrl, clean, depth + 1)
-                }
-                check(foundResponse) { "WebDAV không trả về danh sách multistatus hợp lệ" }
+                parseMultiStatus(response.body?.charStream() ?: error("WebDAV trả về dữ liệu rỗng"))
+            }
+            check(responses.isNotEmpty()) { "WebDAV không trả về danh sách multistatus hợp lệ" }
+            responses.forEach { entry ->
+                // WebDAV servers commonly return either an absolute URL or a relative href.
+                val hrefUrl = webDavResource(baseUrl, url, entry.href)
+                val hrefPath = hrefUrl.encodedPath
+                if (hrefPath != basePath && !hrefPath.startsWith("$basePath/")) return@forEach
+                val path = Uri.decode(hrefPath.removePrefix(basePath).trim('/'))
+                if (path.isBlank() || path.trimEnd('/') == relative.trim('/')) return@forEach
+                val modified = entry.modified?.let(::parseHttpDate) ?: 0L
+                val clean = path.trimEnd('/')
+                found += RemoteEntry(clean, entry.size, entry.isCollection, modified)
+                resourceUrls[clean] = hrefUrl
+                if (entry.isCollection) visit(hrefUrl, clean, depth + 1)
             }
         }
-        visit(base.toHttpUrl(), "", 0)
+        visit(baseUrl, "", 0)
         return found.distinctBy { it.path }
     }
 
@@ -434,7 +431,10 @@ private class WebDavClient(private val config: RemoteSourceConfig) : RemoteClien
     }
 }
 
-private class SmbRemoteClient(private val config: RemoteSourceConfig) : RemoteClient {
+private class SmbRemoteClient(private val appContext: Context, private val config: RemoteSourceConfig) : RemoteClient {
+    private val allowLegacy = hires.vppdangngoan.vthiresaudio.core.common.SmbClientConfig.allowLegacy(appContext)
+    private val vietnamese = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.isVietnamese(appContext)
+    private fun hint(error: Throwable) = hires.vppdangngoan.vthiresaudio.core.common.SmbClientConfig.legacyHint(error, allowLegacy, vietnamese)?.let { " $it" }.orEmpty()
     // The default jCIFS response timeout is only 30 seconds. A NAS reached through
     // Tailscale can take longer to enumerate a large share, particularly after idle.
     private val context: CIFSContext = BaseContext(PropertyConfiguration(Properties().apply {
@@ -445,6 +445,7 @@ private class SmbRemoteClient(private val config: RemoteSourceConfig) : RemoteCl
         setProperty("jcifs.smb.client.maxRequestRetries", "1")
         setProperty("jcifs.smb.client.dfs.disabled", "true")
         setProperty("jcifs.smb.client.tcpNoDelay", "true")
+        hires.vppdangngoan.vthiresaudio.core.common.SmbClientConfig.securityProperties(allowLegacy).forEach { (key, value) -> setProperty(key, value) }
     }))
         .withCredentials(NtlmPasswordAuthenticator(config.domain, config.username, config.password))
     private val serverName = config.server.trim()
@@ -461,7 +462,7 @@ private class SmbRemoteClient(private val config: RemoteSourceConfig) : RemoteCl
             root.listFiles().filter { it.isDirectory }.map { it.name.trimEnd('/') }.sorted()
         }
     } catch (e: jcifs.smb.SmbException) {
-        throw IOException("Không đọc được thư mục gốc SMB '$rootUrl': ${e.message ?: "không có quyền hoặc Share không khả dụng"}")
+        throw IOException("Không đọc được thư mục gốc SMB '$rootUrl': ${e.message ?: "không có quyền hoặc Share không khả dụng"}.${hint(e)}")
     }
     override fun list(): List<RemoteEntry> {
         val result = mutableListOf<RemoteEntry>()
@@ -483,7 +484,7 @@ private class SmbRemoteClient(private val config: RemoteSourceConfig) : RemoteCl
             }
             SmbFile(rootUrl, context).use { visit(it, "", 0) }
         } catch (e: jcifs.smb.SmbException) {
-            throw IOException("SMB không mở được đường dẫn '$rootUrl': ${e.message ?: "không tìm thấy thư mục/share"}. Kiểm tra IP, Share name (ví dụ Music), quyền tài khoản và SMB server.")
+            throw IOException("SMB không mở được đường dẫn '$rootUrl': ${e.message ?: "không tìm thấy thư mục/share"}. Kiểm tra IP, Share name (ví dụ Music), quyền tài khoản và SMB server.${hint(e)}")
         }
         return result
     }

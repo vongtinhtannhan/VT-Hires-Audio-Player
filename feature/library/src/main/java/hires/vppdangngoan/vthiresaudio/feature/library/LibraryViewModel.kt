@@ -8,6 +8,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.cachedIn
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
+import hires.vppdangngoan.vthiresaudio.core.database.throttleLatest
 import kotlinx.coroutines.flow.*
 
 // Capture once per playback request so changing a filter cannot splice two queues.
@@ -32,10 +33,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val groupKind = MutableStateFlow("folder")
     val groups = combine(filter, groupKind) { selected, kind -> selected to kind }
         .flatMapLatest { (selected, kind) -> dao.observeLibraryGroups(kind, selected.source, selected.quality, selected.query)
-            .map { LibraryGroupResult(kind, selected, it) } }
+            .throttleLatest(750).map { LibraryGroupResult(kind, selected, it) } }
     suspend fun folderTracks(folder: String, selected: LibraryFilter): List<TrackEntity> =
         dao.filteredFolderTracks(folder, selected.source, selected.quality, selected.query)
-    private val buckets = filter.flatMapLatest { dao.observeFilteredLetterBuckets(it.source, it.quality, it.query) }
+    private val buckets = filter.flatMapLatest { dao.observeFilteredLetterBuckets(it.source, it.quality, it.query).throttleLatest(750) }
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
     val filteredSongCount = buckets.map { rows -> rows.sumOf { it.count } }.distinctUntilChanged()
     val letterIndexes = buckets

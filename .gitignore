@@ -43,3 +43,10 @@ build/
 /*.py
 /*.txt
 /*.xml
+
+# Scratch output belongs in tools/ or outside the repo
+/*.log
+/*.apk
+/*.png
+/fix_*.py
+/update_*.py
