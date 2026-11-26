@@ -41,19 +41,34 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
         )
     }
 
-    private suspend fun downloadMissingLyrics(): Data = processLibrary(false, "download") { track ->
-        val db = MusicDatabaseProvider.get(applicationContext)
-        val result = LyricsProviders.chain(applicationContext)
-            .find(LyricsRequest(track.uri, track.title, track.artistName ?: track.albumArtist, track.durationMs?.div(1000L)?.toInt()))?.result
-        val content = result?.syncedLyrics ?: result?.plainLyrics
-        if (content.isNullOrBlank()) false else {
-            val lyricId = db.lyricsDao().upsert(LyricsEntity(uri = track.uri, content = content, updatedAt = System.currentTimeMillis()))
-            db.trackDao().setLyricsId(track.id, lyricId)
-            true
-        }
+    private suspend fun downloadMissingLyrics(): Data {
+        val misses = LyricsMissCache(applicationContext)
+        val chain = LyricsProviders.chain(applicationContext)
+        try {
+            return processLibrary(false, "download") { track ->
+                val db = MusicDatabaseProvider.get(applicationContext)
+                val artist = track.artistName ?: track.albumArtist
+                val seconds = track.durationMs?.div(1000L)?.toInt()
+                val query = LyricsMissCache.query(track.title, artist, seconds)
+                if (misses.recentlyMissed(track.uri, query)) return@processLibrary false
+                val answer = chain.findChecked(LyricsRequest(track.uri, track.title, artist, seconds))
+                val result = answer.lookup?.result
+                val content = result?.syncedLyrics ?: result?.plainLyrics
+                // Remember only a real "no lyrics", never a lookup that could not be made.
+                if (content.isNullOrBlank()) { if (answer.complete) misses.remember(track.uri, query); false } else {
+                    val lyricId = db.lyricsDao().upsert(LyricsEntity(uri = track.uri, content = content, updatedAt = System.currentTimeMillis()))
+                    db.trackDao().setLyricsId(track.id, lyricId)
+                    misses.forget(track.uri)
+                    true
+                }
+            }
+        } finally { misses.save() }
     }
 
-    private suspend fun translateMissingLyrics(preferredLanguage: String, force: Boolean): Data = processLibrary(true, "translate") { track ->
+    private suspend fun translateMissingLyrics(preferredLanguage: String, force: Boolean): Data =
+        OfflineLyricsTranslator(reuse = true).use { translator -> translateWith(translator, preferredLanguage, force) }
+
+    private suspend fun translateWith(translator: OfflineLyricsTranslator, preferredLanguage: String, force: Boolean): Data = processLibrary(true, "translate") { track ->
         val db = MusicDatabaseProvider.get(applicationContext)
         val lyrics = track.lyricsId?.let { db.lyricsDao().findById(it)?.content }
         if (lyrics.isNullOrBlank()) false else {
@@ -62,7 +77,7 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
             val existing = db.lyricsTranslationDao().findByTrackIdAndLanguage(track.id, target)
             if (!force && !existing?.content.isNullOrBlank()) true else {
                 db.lyricsTranslationDao().replaceAfterSuccess(track.id, target) {
-                    OfflineLyricsTranslator().translateLrc(lyrics, source, target).getOrThrow()
+                    translator.translateLrc(lyrics, source, target).getOrThrow()
                 }
                 true
             }

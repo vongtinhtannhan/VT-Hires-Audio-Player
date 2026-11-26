@@ -24,16 +24,22 @@ interface LyricsProvider {
  * One provider failing never stops the others.
  */
 class LyricsChain(private val providers: List<LyricsProvider>) {
-    suspend fun find(request: LyricsRequest): LyricsLookup? {
+    suspend fun find(request: LyricsRequest): LyricsLookup? = findChecked(request).lookup
+
+    /** Also tells whether every provider answered; when one failed, "nothing found" is not final. */
+    suspend fun findChecked(request: LyricsRequest): LyricsChainResult {
         var fallback: LyricsLookup? = null
+        var complete = true
         for (provider in providers) {
-            val result = try { provider.find(request) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } ?: continue
-            if (!result.syncedLyrics.isNullOrBlank()) return LyricsLookup(result, provider.id)
+            val result = try { provider.find(request) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { complete = false; null } ?: continue
+            if (!result.syncedLyrics.isNullOrBlank()) return LyricsChainResult(LyricsLookup(result, provider.id), complete)
             if (fallback == null && !result.plainLyrics.isNullOrBlank()) fallback = LyricsLookup(result, provider.id)
         }
-        return fallback
+        return LyricsChainResult(fallback, complete)
     }
 }
+
+data class LyricsChainResult(val lookup: LyricsLookup?, val complete: Boolean)
 
 /** Lyrics tagged inside the file itself; works offline, local files only. */
 class EmbeddedLyricsProvider(private val context: Context) : LyricsProvider {
