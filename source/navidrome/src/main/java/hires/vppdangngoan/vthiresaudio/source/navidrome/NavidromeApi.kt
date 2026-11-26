@@ -35,7 +35,13 @@ data class Child(
     val playCount: Int? = null,
     val starred: String? = null,
     val created: String? = null,
+    /** Album of a song (search3/getAlbum) — used to group a full song listing by album. */
+    val albumId: String? = null,
+    /** Number of songs of an album (getAlbumList2) — tells whether a full song listing covers it. */
+    val songCount: Int? = null,
 )
+data class SearchResult3Payload(val song: List<Child> = emptyList())
+data class SearchResult3Status(val status: String, val error: SubsonicError? = null, val searchResult3: SearchResult3Payload = SearchResult3Payload())
 data class ChildrenResponse(val child: List<Child> = emptyList())
 data class AlbumListPayload(val album: List<Child> = emptyList())
 data class AlbumDetailPayload(val song: List<Child> = emptyList())
@@ -77,6 +83,13 @@ interface NavidromeApi {
 
     @GET("rest/search3.view")
     suspend fun search(@Query("u") username: String, @Query("t") token: String, @Query("s") salt: String, @Query("query") query: String, @Query("v") version: String = "1.16.1", @Query("c") client: String = "vthires-audio", @Query("f") format: String = "json"): SubsonicResponse<ChildrenResponse>
+
+    /**
+     * Every song, page by page: Navidrome (and other OpenSubsonic servers) treat an empty query as
+     * "match all". One request returns [songCount] songs instead of one request per album.
+     */
+    @GET("rest/search3.view")
+    suspend fun searchSongs(@Query("u") username: String, @Query("t") token: String, @Query("s") salt: String, @Query("query") query: String = "", @Query("songCount") songCount: Int = 500, @Query("songOffset") songOffset: Int = 0, @Query("artistCount") artistCount: Int = 0, @Query("albumCount") albumCount: Int = 0, @Query("v") version: String = "1.16.1", @Query("c") client: String = "vthires-audio", @Query("f") format: String = "json"): SubsonicResponse<SearchResult3Status>
 
     @GET("rest/getLyricsBySongId.view")
     suspend fun lyricsBySongId(@Query("u") username: String, @Query("t") token: String, @Query("s") salt: String, @Query("id") id: String, @Query("v") version: String = "1.16.1", @Query("c") client: String = "vthires-audio", @Query("f") format: String = "json"): SubsonicResponse<LyricsStatus>

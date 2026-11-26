@@ -352,7 +352,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         refreshedArtwork = withContext(Dispatchers.IO) {
             val currentArt = current.artworkId?.let { database.artworkDao().findById(it) }
             if (hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.thumbnailBytes(currentArt) != null) return@withContext null
-            val existingId = current.albumId?.let { database.trackDao().findFirstArtworkId(it) }
+            val existingId = current.albumId?.let { database.trackDao().findFirstArtworkId(it, current.albumArtist) }
             val existing = existingId?.let { database.artworkDao().findById(it) }
             val cached = existing?.let { hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.thumbnailBytes(it) }
             if (cached != null && existingId != null) {

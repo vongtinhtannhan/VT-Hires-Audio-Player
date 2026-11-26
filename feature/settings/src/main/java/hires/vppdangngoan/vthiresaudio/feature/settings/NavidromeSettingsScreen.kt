@@ -130,6 +130,7 @@ private fun NavidromeSyncStatus(info: WorkInfo?) {
         val stageLabel = when (stage) {
             "connecting" -> "Đang kết nối và xác thực…"
             "loading_albums" -> "Đang tải danh sách album…"
+            "loading_songs" -> "Đang tải danh sách bài hát…"
             "syncing" -> "Đang đồng bộ album $album/$total"
             else -> if (info.state == WorkInfo.State.ENQUEUED) "Đang chờ mạng để đồng bộ…" else "Đang chuẩn bị đồng bộ…"
         }

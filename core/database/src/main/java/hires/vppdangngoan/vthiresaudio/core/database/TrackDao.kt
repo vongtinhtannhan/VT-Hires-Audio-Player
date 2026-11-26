@@ -177,8 +177,9 @@ interface TrackDao {
     @Query("SELECT * FROM library_tracks AS tracks WHERE uri IN (:uris)")
     suspend fun findByUris(uris: List<String>): List<TrackEntity>
 
-    @Query("SELECT artworkId FROM library_tracks AS tracks WHERE albumId = :albumId AND artworkId IS NOT NULL LIMIT 1")
-    suspend fun findFirstArtworkId(albumId: Long): Long?
+    /** A cover already used in this album by the same album artist (same-named albums share one album row). */
+    @Query("SELECT artworkId FROM library_tracks AS tracks WHERE albumId = :albumId AND COALESCE(albumArtist, '') = COALESCE(:albumArtist, '') AND artworkId IS NOT NULL LIMIT 1")
+    suspend fun findFirstArtworkId(albumId: Long, albumArtist: String?): Long?
 
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
     suspend fun recordPlay(trackId: Long, playedAt: Long)
@@ -244,10 +245,8 @@ interface TrackDao {
     suspend fun insertEditedArtist(artist: ArtistEntity): Long
     @Query("SELECT id FROM artists WHERE name = :name LIMIT 1")
     suspend fun editedArtistId(name: String): Long?
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertEditedAlbum(album: AlbumEntity): Long
-    @Query("SELECT id FROM albums WHERE title = :title AND (artistId = :artistId OR (artistId IS NULL AND :artistId IS NULL)) LIMIT 1")
-    suspend fun editedAlbumId(title: String, artistId: Long?): Long?
+    @Query("UPDATE albums SET artistId = :artistId, year = COALESCE(:year, year) WHERE id = :albumId")
+    suspend fun setAlbumOwner(albumId: Long, artistId: Long?, year: Int?)
 
     @Transaction
     suspend fun updateMetadata(trackId: Long, title: String, albumArtist: String?, genre: String?, year: Int?, trackNumber: Int?, discNumber: Int?) =
@@ -263,11 +262,10 @@ interface TrackDao {
         }
         val performerId = artistId(artist)
         val ownerId = artistId(albumArtist ?: artist)
-        val album = track.albumId?.let { findAlbumById(it) }
-        val albumId = album?.let {
-            val inserted = insertEditedAlbum(AlbumEntity(title = it.title, artistId = ownerId, year = year))
-            if (inserted > 0) inserted else editedAlbumId(it.title, ownerId)
-        }
+        // An album is identified by its title alone (see [LibraryDao.upsertAlbum]), so the track stays in
+        // its album and the edited album artist becomes that album's artist.
+        val albumId = track.albumId
+        if (albumId != null && ownerId != null) setAlbumOwner(albumId, ownerId, year)
         val cleanTitle = requireNotNull(clean(title))
         val cleanOwner = clean(albumArtist ?: artist)
         val cleanGenre = clean(genre)
@@ -462,8 +460,9 @@ interface LibraryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAlbum(album: AlbumEntity): Long
 
-    @Query("SELECT id FROM albums WHERE title = :title AND (artistId = :artistId OR (artistId IS NULL AND :artistId IS NULL)) LIMIT 1")
-    suspend fun findAlbumId(title: String, artistId: Long?): Long?
+    /** Albums are one per title: same-named albums of different (album) artists are one album. */
+    @Query("SELECT id FROM albums WHERE title = :title ORDER BY id LIMIT 1")
+    suspend fun findAlbumId(title: String): Long?
 
     @Query("UPDATE albums SET year = COALESCE(:year, year) WHERE id = :albumId")
     suspend fun updateAlbumYear(albumId: Long, year: Int?)
@@ -471,9 +470,9 @@ interface LibraryDao {
     @androidx.room.Transaction
     suspend fun upsertAlbum(input: AlbumEntity): Long {
         val album = input.copy(title = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.clean(input.title))
-        findAlbumId(album.title, album.artistId)?.let { id -> updateAlbumYear(id, album.year); return id }
+        findAlbumId(album.title)?.let { id -> updateAlbumYear(id, album.year); return id }
         val inserted = insertAlbum(album)
-        val id = if (inserted > 0) inserted else requireNotNull(findAlbumId(album.title, album.artistId))
+        val id = if (inserted > 0) inserted else requireNotNull(findAlbumId(album.title))
         updateAlbumYear(id, album.year)
         return id
     }

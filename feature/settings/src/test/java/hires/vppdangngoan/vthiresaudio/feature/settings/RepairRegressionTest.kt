@@ -89,7 +89,7 @@ class RepairRegressionTest {
         } finally { db.close() }
     }
 
-    @Test fun sqlGroupsKeepSameNameAlbumsSeparateAndHonorFilters() = runBlocking {
+    @Test fun sqlGroupsMergeSameNameAlbumsAndHonorFilters() = runBlocking {
         val db = database()
         try {
             val source = db.musicSourceDao().upsert(MusicSourceEntity(name = "Local", type = "LOCAL", rootUri = "root"))
@@ -98,8 +98,11 @@ class RepairRegressionTest {
             db.trackDao().upsertAll(listOf(
                 TrackEntity(sourceId = source, uri = "one", title = "Alpha", albumId = one, albumArtist = "A", folder = "Live", qualityCategory = "Hires"),
                 TrackEntity(sourceId = source, uri = "two", title = "Beta", albumId = two, albumArtist = "B", folder = "live", qualityCategory = "Lossy")))
+            // Same title, different album artists: one album.
+            assertEquals(one, two)
             val groups = db.trackDao().observeLibraryGroups("album", "all", "all", "").first()
-            assertEquals(setOf(one, two), groups.map { it.albumId }.toSet())
+            assertEquals(listOf(one), groups.map { it.albumId })
+            assertEquals(2, groups.single().count)
             assertEquals(2, db.trackDao().observeLibraryGroups("folder", "all", "all", "").first().size)
             assertEquals(listOf(one), db.trackDao().observeLibraryGroups("album", "LOCAL", "Hires", "Alp").first().map { it.albumId })
             assertEquals(listOf("one"), db.trackDao().queueSnapshot("LOCAL", "Hires", "Alp").map { it.uri })

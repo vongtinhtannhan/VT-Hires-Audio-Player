@@ -3,7 +3,7 @@
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 15, exportSchema = true)
+@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 16, exportSchema = true)
 abstract class MusicDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun libraryDao(): LibraryDao
@@ -175,4 +175,26 @@ val MIGRATION_14_15 = androidx.room.migration.Migration(14, 15) { database ->
     database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isExcluded_titleSort` ON `tracks` (`isExcluded`, `titleSort`)")
     database.execSQL("DROP INDEX IF EXISTS `index_playback_history_trackId`")
     database.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_history_trackId_playedAt` ON `playback_history` (`trackId`, `playedAt`)")
+}
+
+
+/**
+ * Albums become one per title: same-named albums that differed only by artist or album artist (for
+ * example a compilation whose tracks carry their own artists) are merged into the oldest row.
+ */
+val MIGRATION_15_16 = androidx.room.migration.Migration(15, 16) { database ->
+    mergeSameTitleAlbums(database)
+}
+
+fun mergeSameTitleAlbums(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+    database.execSQL("""
+        UPDATE tracks SET albumId = (
+            SELECT MIN(same.id) FROM albums AS own JOIN albums AS same ON same.title = own.title WHERE own.id = tracks.albumId
+        ) WHERE albumId IS NOT NULL
+    """)
+    database.execSQL("""
+        UPDATE albums SET year = (SELECT MAX(same.year) FROM albums AS same WHERE same.title = albums.title)
+        WHERE year IS NULL AND id IN (SELECT MIN(id) FROM albums GROUP BY title)
+    """)
+    database.execSQL("DELETE FROM albums WHERE id NOT IN (SELECT MIN(id) FROM albums GROUP BY title)")
 }

@@ -16,6 +16,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
 
 data class NavidromeSyncProgress(
     val stage: String,
@@ -69,57 +71,81 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
             "Máy chủ không trả về album nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý."
         }
         val parallelism = if (context.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE).getString("scan_performance", "slow") == "turbo") 4 else 1
+        // One paged song listing replaces one getAlbum request per album where it is complete.
+        onProgress(NavidromeSyncProgress(stage = "loading_songs", totalAlbums = remoteAlbums.size))
+        val songsByAlbum = loadAllSongs(api, username, credentials, isPaused)
+        // One query for what the library already holds, instead of one lookup per song.
+        val existingByUri = database.trackDao().navidromeSourceTracks(sourceId).associateBy { it.uri }
+        val artistIds = ConcurrentHashMap<String, Long>()
+        suspend fun artistId(name: String): Long =
+            artistIds[name] ?: database.libraryDao().upsertArtist(ArtistEntity(name = name)).also { artistIds[name] = it }
+        // getLyricsBySongId is an OpenSubsonic extension; stop asking once the server shows it lacks it.
+        val lyricsAvailable = AtomicBoolean(true)
         val albumLimiter = Semaphore(parallelism)
         coroutineScope {
-            remoteAlbums.withIndex().chunked(parallelism).forEach { batch ->
-            batch.map { (albumIndex, album) -> async {
+            remoteAlbums.withIndex().map { (albumIndex, album) -> async {
             albumLimiter.withPermit {
             while (isPaused()) delay(400)
             val albumTitle = album.name?.takeIf { it.isNotBlank() }
                 ?: album.title?.takeIf { it.isNotBlank() }
                 ?: album.album?.takeIf { it.isNotBlank() }
                 ?: "Unknown album"
-            onProgress(NavidromeSyncProgress("syncing", albumIndex + 1, remoteAlbums.size, imported.get(), albumTitle, covers = coverCount.get(), lyrics = lyricCount.get()))
-            val artistId = album.artist?.let { database.libraryDao().upsertArtist(ArtistEntity(name = it)) }
-            val albumId = database.libraryDao().upsertAlbum(AlbumEntity(title = albumTitle, artistId = artistId, year = album.year))
-            val existingArtworkId = database.trackDao().findFirstArtworkId(albumId)
-            val artworkId = existingArtworkId ?: album.coverArt?.let { coverId ->
+            report(NavidromeSyncProgress("syncing", albumIndex + 1, remoteAlbums.size, imported.get(), albumTitle, covers = coverCount.get(), lyrics = lyricCount.get()))
+            val ownerId = album.artist?.let { artistId(it) }
+            val albumId = database.libraryDao().upsertAlbum(AlbumEntity(title = albumTitle, artistId = ownerId, year = album.year))
+            val listed = songsByAlbum[album.id]
+            val songs = if (listed != null && album.songCount != null && listed.size == album.songCount) listed else {
+                val detail = requireNotNull(api.album(username, credentials.token, credentials.salt, album.id).subsonicResponse) {
+                    "Invalid response for album ${album.title}"
+                }
+                check(detail.status.equals("ok", true)) { detail.error?.message ?: "Could not load album $albumTitle" }
+                detail.album.song
+            }
+            // Local albums are one per title, so two server albums with the same name share a local
+            // album: the cover comes from this server album, never from another album's tracks.
+            val needsCover = songs.any { existingByUri[NavidromeIdentity.uri(server, username, it.id)]?.artworkId == null }
+            val artworkId = if (!needsCover) null else album.coverArt?.let { coverId ->
                 runCatching {
                     val request = Request.Builder().url(navidromeCoverUrl(server, username, password, coverId)).build()
                     val bytes = NavidromeHttp.client.newCall(request).useCancellable { response ->
                         if (!response.isSuccessful) null else response.body?.byteStream()?.readBounded(MAX_COVER_BYTES)
                     } ?: return@runCatching null
-                    database.artworkDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.save(context, bytes, "image/jpeg"))
+                    val art = hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore
+                    database.artworkDao().upsert(art.save(context, bytes, art.mimeTypeOf(bytes)))
                         .also { coverCount.incrementAndGet() }
-
                 }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; null }
             }
-            val detail = requireNotNull(api.album(username, credentials.token, credentials.salt, album.id).subsonicResponse) {
-                "Invalid response for album ${album.title}"
-            }
-            check(detail.status.equals("ok", true)) { detail.error?.message ?: "Could not load album $albumTitle" }
-            detail.album.song.forEach { track ->
+            val changed = ArrayList<TrackEntity>(songs.size)
+            val seen = ArrayList<ScanSeenEntity>(songs.size)
+            for (track in songs) {
                 while (isPaused()) delay(400)
                 val trackTitle = track.title?.takeIf { it.isNotBlank() }
                     ?: track.name?.takeIf { it.isNotBlank() }
                     ?: track.path?.substringAfterLast('/')?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
                     ?: "Unknown track"
-                val performer = track.artist ?: album.artist
-                val performerId = performer?.let { database.libraryDao().upsertArtist(ArtistEntity(name = it)) }
                 val uri = NavidromeIdentity.uri(server, username, track.id)
-                database.trackDao().recordSeen(ScanSeenEntity(sourceId, uri, generation))
-                val existing = database.trackDao().findBySourceUri(sourceId, uri)
+                seen += ScanSeenEntity(sourceId, uri, generation)
+                val existing = existingByUri[uri]
+                val fingerprint = serverFingerprint(track, albumTitle, album.artist)
+                val unchanged = existing != null && existing.sidecarFingerprint == fingerprint &&
+                    existing.albumId == albumId && (existing.artworkId != null || artworkId == null) &&
+                    existing.playCount >= (track.playCount ?: 0)
+                if (unchanged) { imported.incrementAndGet(); continue }
                 report(NavidromeSyncProgress("syncing", albumIndex + 1, remoteAlbums.size, imported.get(), albumTitle, trackTitle, coverCount.get(), lyricCount.get()))
-                val downloadedLyrics = if (existing?.lyricsId == null) fetchLyrics(api, username, credentials, track.id, uri) else null
+                // Lyrics are looked up for new or changed files only; asking again on every sync for
+                // songs the server has no lyrics for cost one request per song per sync.
+                val fileChanged = existing == null || existing.sidecarFingerprint != fingerprint
+                val downloadedLyrics = if (existing?.lyricsId == null && fileChanged && lyricsAvailable.get())
+                    fetchLyrics(api, username, credentials, track.id, uri, lyricsAvailable) else null
                 if (downloadedLyrics != null) lyricCount.incrementAndGet()
-                val lyricsId = existing?.lyricsId ?: downloadedLyrics
-                database.trackDao().upsert(TrackEntity(
+                val performer = track.artist ?: album.artist
+                changed += TrackEntity(
                     id = existing?.id ?: 0,
                     sourceId = sourceId,
                     uri = uri,
                     title = trackTitle,
                     albumId = albumId,
-                    artistId = performerId,
+                    artistId = performer?.let { artistId(it) },
                     artistName = performer,
                     albumArtist = album.artist ?: track.artist,
                     genre = track.genre,
@@ -133,8 +159,8 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                     bitDepth = track.bitDepth,
                     channels = track.channelCount,
                     fileSize = track.size,
-                    artworkId = artworkId ?: existing?.artworkId,
-                    lyricsId = lyricsId,
+                    artworkId = existing?.artworkId ?: artworkId,
+                    lyricsId = existing?.lyricsId ?: downloadedLyrics,
                     dateAdded = parseDate(track.created) ?: existing?.dateAdded ?: System.currentTimeMillis(),
                     lastPlayedAt = existing?.lastPlayedAt,
                     playCount = maxOf(existing?.playCount ?: 0, track.playCount ?: 0),
@@ -148,13 +174,18 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                         bitDepth = track.bitDepth,
                         sampleRate = track.samplingRate,
                         bitrate = track.bitRate
-                    )
-                ))
+                    ),
+                    sidecarFingerprint = fingerprint,
+                )
                 imported.incrementAndGet()
+            }
+            // One transaction per album: observers refresh once per album, not once per song.
+            database.withTransaction {
+                if (changed.isNotEmpty()) database.trackDao().upsertAll(changed)
+                database.trackDao().recordSeenBatch(seen)
             }
             }
             } }.awaitAll()
-            }
         }
         database.trackDao().deleteNotSeen(sourceId, generation)
         database.trackDao().clearSeen(sourceId)
@@ -166,9 +197,48 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
         return imported.get()
     }
 
-    private suspend fun fetchLyrics(api: NavidromeApi, username: String, credentials: SubsonicCredentials, songId: String, uri: String): Long? = runCatching {
+    /**
+     * Every song of the server through paged search3, grouped by album id. Empty when the server
+     * does not support the empty "match all" query or pages inconsistently; callers then fall back
+     * to one getAlbum per album.
+     */
+    private suspend fun loadAllSongs(api: NavidromeApi, username: String, credentials: SubsonicCredentials, isPaused: suspend () -> Boolean): Map<String, List<Child>> = runCatching {
+        val songs = ArrayList<Child>()
+        val ids = HashSet<String>()
+        var offset = 0
+        while (offset < MAX_LISTED_SONGS) {
+            while (isPaused()) delay(400)
+            val response = api.searchSongs(username, credentials.token, credentials.salt, songCount = SONG_PAGE, songOffset = offset).subsonicResponse
+                ?: return@runCatching emptyMap()
+            if (!response.status.equals("ok", true)) return@runCatching emptyMap()
+            val page = response.searchResult3.song
+            // A server that ignores songOffset would return the same page forever.
+            if (page.isNotEmpty() && page.none { ids.add(it.id) }) return@runCatching emptyMap()
+            songs += page
+            if (page.size < SONG_PAGE) break
+            offset += page.size
+        }
+        songs.mapNotNull { song -> song.albumId?.let { it to song } }.groupBy({ it.first }, { it.second })
+    }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; emptyMap() }
+
+    /** What the server says about a file; when it is unchanged the stored row is left as it is. */
+    private fun serverFingerprint(track: Child, albumTitle: String, albumArtist: String?): String {
+        val text = listOf(
+            track.title, track.name, track.path, track.artist, albumTitle, albumArtist, track.genre, track.year, track.track,
+            track.discNumber, track.duration, track.suffix, track.contentType, track.bitRate, track.samplingRate,
+            track.bitDepth, track.channelCount, track.size, track.created,
+        ).joinToString("\u0001") { it?.toString().orEmpty() }
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        return "nd1:" + digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    private suspend fun fetchLyrics(api: NavidromeApi, username: String, credentials: SubsonicCredentials, songId: String, uri: String, available: AtomicBoolean): Long? = runCatching {
         val response = api.lyricsBySongId(username, credentials.token, credentials.salt, songId).subsonicResponse ?: return@runCatching null
-        if (!response.status.equals("ok", true)) return@runCatching null
+        if (!response.status.equals("ok", true)) {
+            // A generic error (code 0) for this endpoint means the server does not implement it.
+            if (response.error?.code == 0) available.set(false)
+            return@runCatching null
+        }
         val lyrics = response.lyricsList.structuredLyrics.firstOrNull { it.synced && it.line.isNotEmpty() }
             ?: response.lyricsList.structuredLyrics.firstOrNull { it.line.isNotEmpty() }
             ?: return@runCatching null
@@ -177,7 +247,11 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
             "[%02d:%02d.%02d]%s".format(ms / 60_000, ms / 1_000 % 60, ms % 1_000 / 10, line.value)
         } else lyrics.line.joinToString("\n") { it.value }
         if (content.isBlank()) null else database.lyricsDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = uri, content = content, updatedAt = System.currentTimeMillis()))
-    }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; null }
+    }.getOrElse {
+        if (it is kotlinx.coroutines.CancellationException) throw it
+        if (it is retrofit2.HttpException && it.code() == 404) available.set(false)
+        null
+    }
 
     private fun parseDate(value: String?): Long? {
         val normalized = value
@@ -215,7 +289,9 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
     }
 
         private companion object { 
-            const val MAX_COVER_BYTES = 32 * 1024 * 1024 
+            const val MAX_COVER_BYTES = 32 * 1024 * 1024
+            const val SONG_PAGE = 500
+            const val MAX_LISTED_SONGS = 2_000_000 
             
             fun computeQualityCategory(codec: String?, bitDepth: Int?, sampleRate: Int?, bitrate: Int?): String {
                 return hires.vppdangngoan.vthiresaudio.core.model.audioQuality(codec, bitDepth, sampleRate)
