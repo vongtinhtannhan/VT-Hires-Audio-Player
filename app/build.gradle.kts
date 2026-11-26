@@ -66,6 +66,11 @@ android {
     buildFeatures {
         compose = true
     }
+    sourceSets {
+        // The baseline profile plugin feeds the captured profile to release only; the locally
+        // installed "optimized" build must carry the same profile.
+        getByName("benchmark") { baselineProfiles.srcDirs("src/main/generated/baselineProfiles") }
+    }
 }
 
 dependencies {

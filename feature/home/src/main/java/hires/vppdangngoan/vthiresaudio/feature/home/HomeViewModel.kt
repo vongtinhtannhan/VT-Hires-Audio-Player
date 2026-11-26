@@ -100,5 +100,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun artworkForId(id: Long?): ArtworkEntity? = id?.let { artworkDao.findById(it) }
 
+    suspend fun artworkModel(id: Long?): Any? = hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels.load(artworkDao, id)
+
     private companion object { const val THROTTLE_MS = 1_500L }
 }

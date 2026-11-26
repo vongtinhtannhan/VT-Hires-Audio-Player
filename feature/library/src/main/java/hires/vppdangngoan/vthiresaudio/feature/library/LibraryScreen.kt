@@ -458,8 +458,9 @@ private fun duration(ms: Long?) = ms?.let { "%d:%02d".format(it / 60_000, it / 1
 private fun isHiRes(track: TrackEntity) = formatLabel(track.codec) in setOf("FLAC", "WAV") && (track.bitDepth ?: 0) > 16 && (track.bitrate ?: 0) > 1500
 
 @Composable private fun Artwork(id: Long?, dao: ArtworkDao, size: Dp, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp), modifier: Modifier = Modifier) {
-    val entity by produceState<ArtworkEntity?>(null, id) { value = withContext(Dispatchers.IO) { id?.let { dao.findById(it) } } }
-    val model = remember(entity) { ArtworkFileStore.displayModel(entity) }
+    val model by produceState(hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels.cached(id), id) {
+        value = hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels.load(dao, id)
+    }
     if (model != null) AsyncImage(model = model, contentDescription = "Album artwork", modifier = modifier.then(Modifier.size(size)).clip(shape), contentScale = ContentScale.Crop)
     else Box(modifier.then(Modifier.size(size)).clip(shape).background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.tertiaryContainer))), contentAlignment = Alignment.Center) { Text("♫", color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.headlineSmall) }
 }

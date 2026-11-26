@@ -23,6 +23,7 @@ object ArtworkFileStore {
 
     @Synchronized
     fun clearFiles(context: Context) {
+        ArtworkModels.clear()
         val directory = File(context.filesDir, "artwork").canonicalFile
         require(directory.parentFile == context.filesDir.canonicalFile)
         directory.listFiles()?.forEach { file ->
@@ -150,6 +151,8 @@ object ArtworkFileStore {
 
     @Synchronized
     fun prune(context: Context, stored: List<ArtworkStoredPaths>) {
+        // Pruned files may be cached as row images; read them again from the database.
+        ArtworkModels.clear()
         val live = stored.flatMap { listOfNotNull(it.filePath, it.thumbnailPath) }
             .mapTo(HashSet()) { File(it).absolutePath }
         val cutoff = System.currentTimeMillis() - PRUNE_GRACE_MS

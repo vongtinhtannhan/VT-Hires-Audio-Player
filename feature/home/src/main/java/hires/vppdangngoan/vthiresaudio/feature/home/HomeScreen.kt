@@ -481,10 +481,9 @@ private fun AlbumListHorizontal(title: String, albums: List<RecentAlbum>, viewMo
 
 @Composable
 private fun Artwork(id: Long?, viewModel: HomeViewModel, modifier: Modifier = Modifier) {
-    val entity by produceState<ArtworkEntity?>(null, id) {
-        value = withContext(Dispatchers.IO) { viewModel.artworkForId(id) }
+    val model by produceState(hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels.cached(id), id) {
+        value = viewModel.artworkModel(id)
     }
-    val model = remember(entity) { ArtworkFileStore.displayModel(entity) }
 
     if (model != null) {
         AsyncImage(
