@@ -111,8 +111,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     }
     removal?.let { request ->
         LibraryRemovalDialog(request, vietnamese, onDismiss = { removal = null }) { uris ->
-            val excluded = uris.toHashSet()
-            player.snapshot.value.queue.asReversed().filter { it.mediaId in excluded }.forEach { player.removeQueueItem(it.index) }
+            player.removeQueueItemsByMediaId(uris.toHashSet())
         }
     }
     if (exclusionsOpen) LibraryExclusionsDialog(vietnamese, sources.associate { it.id to it.name }, onDismiss = { exclusionsOpen = false })
@@ -141,6 +140,8 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
         player.setShuffleEnabled(false)
         player.playPreparedQueue {
             val tracks = viewModel.randomAlbumTracks(filter)
+            // Otherwise the empty queue is reported as an unreadable song / missing permission.
+            check(tracks.isNotEmpty()) { if (vietnamese) "Không có album nào phù hợp với bộ lọc hiện tại." else "No album matches the current filter." }
             val queue = buildPlaybackQueue(context, tracks.map { it.asDomain() }, 0)
             queue.items to queue.startIndex
         }
@@ -397,13 +398,20 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
         Text(duration(track.durationMs), Modifier.padding(start = 9.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box { IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, if (vietnamese) "Tùy chọn bài hát ${track.title}" else "Song options ${track.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem({ Text("Phát tiếp theo") }, { menu = false; playNext() }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) })
-                DropdownMenuItem({ Text("Thêm vào hàng đợi") }, { menu = false; addToQueue() }, leadingIcon = { Icon(Icons.Default.QueueMusic, null) })
-                DropdownMenuItem({ Text(if (track.isFavorite) "Bỏ yêu thích" else "Yêu thích") }, { menu = false; favorite() }, leadingIcon = { Icon(Icons.Default.Favorite, null) })
-                DropdownMenuItem({ Text("Thêm vào danh sách phát") }, { menu = false; showAddToPlaylist = true }, leadingIcon = { Icon(Icons.Default.QueueMusic, null) })
-                if (onExclude != null) DropdownMenuItem({ Text(if (vietnamese) "Loại khỏi thư viện" else "Exclude from library") }, { menu = false; onExclude() }, leadingIcon = { Icon(Icons.Default.VisibilityOff, null) })
-                if (track.uri.startsWith("navidrome://") && NavidromeDownloadManager(LocalContext.current).cachedFile(track.uri.removePrefix("navidrome://")) == null)
-                    DropdownMenuItem({ Text("Tải về") }, { menu = false; download() })
+                val vi = vietnamese
+                DropdownMenuItem({ Text(if (vi) "Phát tiếp theo" else "Play next") }, { menu = false; playNext() }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) })
+                DropdownMenuItem({ Text(if (vi) "Thêm vào hàng đợi" else "Add to queue") }, { menu = false; addToQueue() }, leadingIcon = { Icon(Icons.Default.QueueMusic, null) })
+                DropdownMenuItem({ Text(if (track.isFavorite) (if (vi) "Bỏ yêu thích" else "Remove from favorites") else (if (vi) "Yêu thích" else "Add to favorites")) }, { menu = false; favorite() }, leadingIcon = { Icon(Icons.Default.Favorite, null) })
+                DropdownMenuItem({ Text(if (vi) "Thêm vào danh sách phát" else "Add to playlist") }, { menu = false; showAddToPlaylist = true }, leadingIcon = { Icon(Icons.Default.QueueMusic, null) })
+                if (onExclude != null) DropdownMenuItem({ Text(if (vi) "Loại khỏi thư viện" else "Exclude from library") }, { menu = false; onExclude() }, leadingIcon = { Icon(Icons.Default.VisibilityOff, null) })
+                if (track.uri.startsWith("navidrome://")) {
+                    // Checked off the main thread: it touches the download cache on disk.
+                    val context = LocalContext.current
+                    val cached by produceState<Boolean?>(null, track.uri) {
+                        value = withContext(Dispatchers.IO) { NavidromeDownloadManager(context).cachedFile(track.uri.removePrefix("navidrome://")) != null }
+                    }
+                    if (cached == false) DropdownMenuItem({ Text(if (vi) "Tải về" else "Download") }, { menu = false; download() })
+                }
             }
         }
     }
@@ -415,7 +423,7 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
         val scope = rememberCoroutineScope()
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showAddToPlaylist = false },
-            title = { Text("Thêm vào danh sách phát") },
+            title = { Text(if (vietnamese) "Thêm vào danh sách phát" else "Add to playlist") },
             text = {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     items(playlists, key = { it.id }) { playlist ->
@@ -428,7 +436,7 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
                     }
                 }
             },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { showAddToPlaylist = false }) { Text("Đóng") } }
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { showAddToPlaylist = false }) { Text(if (vietnamese) "Đóng" else "Close") } }
         )
     }
 }
@@ -462,7 +470,7 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
     Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (artworkDao != null && fallback == null) Artwork(artworkId, artworkDao, 54.dp, CircleShape)
         else Box(Modifier.size(54.dp).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(LibraryAccent.copy(.22f), MaterialTheme.colorScheme.tertiary.copy(.12f)))).border(1.dp, LibraryAccent.copy(.2f), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) { Icon(fallback ?: Icons.Default.Album, null, tint = LibraryAccent) }
-        Column(Modifier.weight(1f).padding(start = 14.dp)) { Text(name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis); count?.let { Text("$it bài hát", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) { Text(name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis); count?.let { Text(if (vietnamese) "$it bài hát" else if (it == 1) "1 song" else "$it songs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
         if (onExclude == null) Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         else {
             var menu by remember { mutableStateOf(false) }

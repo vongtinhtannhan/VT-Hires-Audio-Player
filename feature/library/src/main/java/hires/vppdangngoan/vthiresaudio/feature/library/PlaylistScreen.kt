@@ -486,7 +486,7 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
         onPlayNext = if (type == "custom") { {
             scope.launch {
                 val queue = withContext(Dispatchers.Default) { buildPlaybackQueue(context, tracks.map { it.asDomain() }, 0) }
-                queue.items.asReversed().forEach { playbackController.playNext(it) }
+                playbackController.playNext(queue.items)
             }
         } } else null,
         onRemoveTrack = if (type == "custom") { trackId ->

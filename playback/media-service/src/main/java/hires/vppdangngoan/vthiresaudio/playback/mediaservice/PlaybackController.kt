@@ -371,6 +371,40 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             }
         }
     }
+    /**
+     * Inserts [items] after the current item, in order, as one queue change. One change per
+     * item re-sent the whole queue to every controller each time, which froze large playlists.
+     */
+    fun playNext(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        val fresh = items.map { it.withQueueIdentity(fresh = true) }
+        controller?.let { player ->
+            if (player.mediaItemCount == 0) {
+                player.setMediaItems(fresh)
+                player.prepare()
+            } else {
+                player.addMediaItems((player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount), fresh)
+            }
+        }
+    }
+
+    /**
+     * Removes every queue entry whose media ID is in [mediaIds], reading the live queue (the
+     * published snapshot can lag behind it) and removing each run of adjacent entries at once.
+     */
+    fun removeQueueItemsByMediaId(mediaIds: Set<String>) {
+        val player = controller ?: return
+        if (mediaIds.isEmpty()) return
+        var index = player.mediaItemCount - 1
+        while (index >= 0) {
+            if (player.getMediaItemAt(index).mediaId !in mediaIds) { index--; continue }
+            val end = index + 1
+            while (index > 0 && player.getMediaItemAt(index - 1).mediaId in mediaIds) index--
+            player.removeMediaItems(index, end)
+            index--
+        }
+    }
+
     /** Appends an item to the active queue without changing the current track. */
     fun addToQueue(item: MediaItem) {
         controller?.let { player ->
