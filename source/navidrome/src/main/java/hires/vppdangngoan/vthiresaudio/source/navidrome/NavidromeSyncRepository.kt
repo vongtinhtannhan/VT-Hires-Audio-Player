@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
@@ -70,7 +71,9 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
         check(!hires.vppdangngoan.vthiresaudio.core.database.isSuspiciousEmptyScan(remoteAlbums.size, database.musicSourceDao().countTracks(sourceId))) {
             "Máy chủ không trả về album nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý."
         }
-        val parallelism = if (context.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE).getString("scan_performance", "slow") == "turbo") 4 else 1
+        val turbo = context.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE).getString("scan_performance", "slow") == "turbo"
+        // The album pass only waits on covers and the database now, so it can run wider.
+        val parallelism = if (turbo) 6 else 2
         // One paged song listing replaces one getAlbum request per album where it is complete.
         onProgress(NavidromeSyncProgress(stage = "loading_songs", totalAlbums = remoteAlbums.size))
         val songsByAlbum = loadAllSongs(api, username, credentials, isPaused)
@@ -81,6 +84,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
             artistIds[name] ?: database.libraryDao().upsertArtist(ArtistEntity(name = name)).also { artistIds[name] = it }
         // getLyricsBySongId is an OpenSubsonic extension; stop asking once the server shows it lacks it.
         val lyricsAvailable = AtomicBoolean(true)
+        val pendingLyrics = java.util.concurrent.ConcurrentLinkedQueue<PendingLyrics>()
         val albumLimiter = Semaphore(parallelism)
         coroutineScope {
             remoteAlbums.withIndex().map { (albumIndex, album) -> async {
@@ -132,12 +136,12 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                     existing.playCount >= (track.playCount ?: 0)
                 if (unchanged) { imported.incrementAndGet(); continue }
                 report(NavidromeSyncProgress("syncing", albumIndex + 1, remoteAlbums.size, imported.get(), albumTitle, trackTitle, coverCount.get(), lyricCount.get()))
-                // Lyrics are looked up for new or changed files only; asking again on every sync for
-                // songs the server has no lyrics for cost one request per song per sync.
+                // Lyrics are looked up for new or changed files only, after every album is stored, so
+                // the library fills at database speed instead of one lyric request per song. Until the
+                // lookup is done the row carries a pending fingerprint, so an interrupted sync asks again.
                 val fileChanged = existing == null || existing.sidecarFingerprint != fingerprint
-                val downloadedLyrics = if (existing?.lyricsId == null && fileChanged && lyricsAvailable.get())
-                    fetchLyrics(api, username, credentials, track.id, uri, lyricsAvailable) else null
-                if (downloadedLyrics != null) lyricCount.incrementAndGet()
+                val wantsLyrics = existing?.lyricsId == null && fileChanged && lyricsAvailable.get()
+                if (wantsLyrics) pendingLyrics += PendingLyrics(track.id, uri, fingerprint)
                 val performer = track.artist ?: album.artist
                 changed += TrackEntity(
                     id = existing?.id ?: 0,
@@ -160,7 +164,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                     channels = track.channelCount,
                     fileSize = track.size,
                     artworkId = existing?.artworkId ?: artworkId,
-                    lyricsId = existing?.lyricsId ?: downloadedLyrics,
+                    lyricsId = existing?.lyricsId,
                     dateAdded = parseDate(track.created) ?: existing?.dateAdded ?: System.currentTimeMillis(),
                     lastPlayedAt = existing?.lastPlayedAt,
                     playCount = maxOf(existing?.playCount ?: 0, track.playCount ?: 0),
@@ -175,7 +179,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                         sampleRate = track.samplingRate,
                         bitrate = track.bitRate
                     ),
-                    sidecarFingerprint = fingerprint,
+                    sidecarFingerprint = if (wantsLyrics) LYRICS_PENDING + fingerprint else fingerprint,
                 )
                 imported.incrementAndGet()
             }
@@ -189,6 +193,56 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
         }
         database.trackDao().deleteNotSeen(sourceId, generation)
         database.trackDao().clearSeen(sourceId)
+        if (pendingLyrics.isNotEmpty()) {
+            val queue = pendingLyrics.toList()
+            var done = 0
+            report(NavidromeSyncProgress("lyrics", 0, queue.size, imported.get(), covers = coverCount.get(), lyrics = lyricCount.get()), force = true)
+            // A fixed set of workers keeps requests in flight without waiting for the slowest one of a
+            // batch; their answers are written in batches as they arrive.
+            val answers = kotlinx.coroutines.channels.Channel<Pair<PendingLyrics, LyricsLookup>>(LYRICS_BATCH * 2)
+            val next = AtomicInteger(0)
+            suspend fun store(results: List<Pair<PendingLyrics, LyricsLookup>>) {
+                // One transaction per batch: the lyric rows and their links land together.
+                database.withTransaction {
+                    for ((pending, result) in results) {
+                        val lyricsId = when (result) {
+                            LyricsLookup.Failed -> continue
+                            LyricsLookup.None -> null
+                            is LyricsLookup.Found -> database.lyricsDao().upsert(
+                                hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = pending.uri, content = result.content, updatedAt = System.currentTimeMillis())
+                            ).also { lyricCount.incrementAndGet() }
+                        }
+                        database.trackDao().finishPendingLyrics(sourceId, pending.uri, LYRICS_PENDING + pending.fingerprint, pending.fingerprint, lyricsId)
+                    }
+                }
+                done += results.size
+                report(NavidromeSyncProgress("lyrics", done, queue.size, imported.get(), covers = coverCount.get(), lyrics = lyricCount.get()))
+            }
+            coroutineScope {
+                launch {
+                    try {
+                        coroutineScope {
+                            repeat(if (turbo) 8 else 4) {
+                                launch {
+                                    while (true) {
+                                        val pending = queue.getOrNull(next.getAndIncrement()) ?: break
+                                        while (isPaused()) delay(400)
+                                        val result = if (lyricsAvailable.get()) lookupLyrics(api, username, credentials, pending.songId, lyricsAvailable) else LyricsLookup.None
+                                        answers.send(pending to result)
+                                    }
+                                }
+                            }
+                        }
+                    } finally { answers.close() }
+                }
+                val batch = ArrayList<Pair<PendingLyrics, LyricsLookup>>(LYRICS_BATCH)
+                for (answer in answers) {
+                    batch += answer
+                    if (batch.size == LYRICS_BATCH) { store(batch.toList()); batch.clear() }
+                }
+                if (batch.isNotEmpty()) store(batch)
+            }
+        }
         hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.afterWrites {
             database.musicSourceDao().cleanupOrphans()
             hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.prune(context, database.artworkDao().storedPaths())
@@ -232,25 +286,34 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
         return "nd1:" + digest.take(12).joinToString("") { "%02x".format(it) }
     }
 
-    private suspend fun fetchLyrics(api: NavidromeApi, username: String, credentials: SubsonicCredentials, songId: String, uri: String, available: AtomicBoolean): Long? = runCatching {
-        val response = api.lyricsBySongId(username, credentials.token, credentials.salt, songId).subsonicResponse ?: return@runCatching null
+    private class PendingLyrics(val songId: String, val uri: String, val fingerprint: String)
+
+    private sealed interface LyricsLookup {
+        /** The server answered: no lyrics for this song (or no lyrics endpoint at all). */
+        data object None : LyricsLookup
+        /** Network or server trouble: the song stays pending and is asked again next sync. */
+        data object Failed : LyricsLookup
+        class Found(val content: String) : LyricsLookup
+    }
+
+    private suspend fun lookupLyrics(api: NavidromeApi, username: String, credentials: SubsonicCredentials, songId: String, available: AtomicBoolean): LyricsLookup = runCatching {
+        val response = api.lyricsBySongId(username, credentials.token, credentials.salt, songId).subsonicResponse ?: return@runCatching LyricsLookup.Failed
         if (!response.status.equals("ok", true)) {
             // A generic error (code 0) for this endpoint means the server does not implement it.
-            if (response.error?.code == 0) available.set(false)
-            return@runCatching null
+            if (response.error?.code == 0) { available.set(false); return@runCatching LyricsLookup.None }
+            return@runCatching LyricsLookup.Failed
         }
         val lyrics = response.lyricsList.structuredLyrics.firstOrNull { it.synced && it.line.isNotEmpty() }
             ?: response.lyricsList.structuredLyrics.firstOrNull { it.line.isNotEmpty() }
-            ?: return@runCatching null
+            ?: return@runCatching LyricsLookup.None
         val content = if (lyrics.synced) lyrics.line.joinToString("\n") { line ->
             val ms = line.start ?: 0L
             "[%02d:%02d.%02d]%s".format(ms / 60_000, ms / 1_000 % 60, ms % 1_000 / 10, line.value)
         } else lyrics.line.joinToString("\n") { it.value }
-        if (content.isBlank()) null else database.lyricsDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = uri, content = content, updatedAt = System.currentTimeMillis()))
+        if (content.isBlank()) LyricsLookup.None else LyricsLookup.Found(content)
     }.getOrElse {
         if (it is kotlinx.coroutines.CancellationException) throw it
-        if (it is retrofit2.HttpException && it.code() == 404) available.set(false)
-        null
+        if (it is retrofit2.HttpException && it.code() == 404) { available.set(false); LyricsLookup.None } else LyricsLookup.Failed
     }
 
     private fun parseDate(value: String?): Long? {
@@ -291,7 +354,10 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
         private companion object { 
             const val MAX_COVER_BYTES = 32 * 1024 * 1024
             const val SONG_PAGE = 500
-            const val MAX_LISTED_SONGS = 2_000_000 
+            const val MAX_LISTED_SONGS = 2_000_000
+            const val LYRICS_BATCH = 64
+            /** Prefix of a stored fingerprint whose lyric lookup has not finished yet. */
+            const val LYRICS_PENDING = "lp:"
             
             fun computeQualityCategory(codec: String?, bitDepth: Int?, sampleRate: Int?, bitrate: Int?): String {
                 return hires.vppdangngoan.vthiresaudio.core.model.audioQuality(codec, bitDepth, sampleRate)

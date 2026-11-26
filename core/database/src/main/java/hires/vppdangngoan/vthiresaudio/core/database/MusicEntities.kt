@@ -13,7 +13,9 @@ data class ArtistEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val n
 @Entity(tableName = "albums", indices = [Index(value = ["title", "artistId"], unique = true)])
 data class AlbumEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title: String, val artistId: Long? = null, val year: Int? = null)
 
-@Entity(tableName = "tracks", indices = [Index(value = ["sourceId", "uri"], unique = true), Index("uri"), Index(value = ["isExcluded", "titleSort"]), Index("albumId"), Index("artistId"), Index("artworkId"), Index("lyricsId"), Index("folder"), Index("scanGeneration"), Index("qualityCategory")])
+@Entity(tableName = "tracks", indices = [Index(value = ["sourceId", "uri"], unique = true), Index("uri"), Index(value = ["isExcluded", "titleSort"]), Index("albumId"), Index("artistId"), Index("artworkId"), Index("lyricsId"), Index("folder"), Index("scanGeneration"), Index("qualityCategory"),
+    // Home: "most played", "recently added" / "unplayed" and the favourites preview.
+    Index(value = ["isExcluded", "playCount", "lastPlayedAt"]), Index(value = ["isExcluded", "dateAdded"]), Index(value = ["isFavorite", "titleSort"])])
 data class TrackEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sourceId: Long,

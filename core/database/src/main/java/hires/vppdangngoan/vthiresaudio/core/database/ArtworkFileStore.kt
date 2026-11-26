@@ -90,26 +90,34 @@ object ArtworkFileStore {
         // Hashing and header parsing need no lock, so parallel scan workers do them concurrently.
         val bounds = imageBounds(bytes)
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val directory = File(context.filesDir, "artwork").apply { check(isDirectory || mkdirs()) }
+        // Decoding and re-encoding the thumbnail is the slow part; doing it outside the lock lets
+        // parallel sync lanes work on different covers at once.
+        val thumbnail = File(directory, "$hash.thumb.jpg")
+        val thumbnailBytes = if (thumbnail.exists() && thumbnail.length() > 0L) null else renderThumbnail(bytes, bounds)
         // Same monitor as prune/clearFiles, so a file is never pruned while it is being written.
-        return synchronized(this) { saveFiles(context, bytes, mimeType, bounds, hash) }
+        return synchronized(this) { saveFiles(directory, bytes, mimeType, bounds, hash, thumbnailBytes) }
     }
 
-    private fun saveFiles(context: Context, bytes: ByteArray, mimeType: String?, bounds: BitmapFactory.Options, hash: String): ArtworkEntity {
-        val directory = File(context.filesDir, "artwork").apply { check(isDirectory || mkdirs()) }
+    private fun renderThumbnail(bytes: ByteArray, bounds: BitmapFactory.Options): ByteArray {
+        var sample = 1
+        while (bounds.outWidth / sample > THUMBNAIL_MAX_EDGE || bounds.outHeight / sample > THUMBNAIL_MAX_EDGE) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }) ?: throw IllegalArgumentException("Không thể giải mã ảnh đã chọn")
+        return try {
+            java.io.ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 84, it)) }.toByteArray()
+        } finally { bitmap.recycle() }
+    }
+
+    private fun saveFiles(directory: File, bytes: ByteArray, mimeType: String?, bounds: BitmapFactory.Options, hash: String, thumbnailBytes: ByteArray?): ArtworkEntity {
         val original = File(directory, "$hash.image")
         val thumbnail = File(directory, "$hash.thumb.jpg")
         if (!thumbnail.exists() || thumbnail.length() == 0L) {
-            var sample = 1
-            while (bounds.outWidth / sample > THUMBNAIL_MAX_EDGE || bounds.outHeight / sample > THUMBNAIL_MAX_EDGE) sample *= 2
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }) ?: throw IllegalArgumentException("Không thể giải mã ảnh đã chọn")
-            try {
-                atomicWrite(thumbnail) { file ->
-                    file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 84, it)) }
-                }
-            } finally { bitmap.recycle() }
+            // Pruned between the check outside the lock and now: render it here after all.
+            val encoded = thumbnailBytes ?: renderThumbnail(bytes, bounds)
+            atomicWrite(thumbnail) { it.writeBytes(encoded) }
         }
         if (!original.exists() || original.length() == 0L) atomicWrite(original) { it.writeBytes(bytes) }
         // A freshly returned file may not yet have its database row committed.

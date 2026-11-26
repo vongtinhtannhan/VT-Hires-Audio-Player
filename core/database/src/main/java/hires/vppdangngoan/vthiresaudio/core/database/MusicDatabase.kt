@@ -3,7 +3,7 @@
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 16, exportSchema = true)
+@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 17, exportSchema = true)
 abstract class MusicDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun libraryDao(): LibraryDao
@@ -184,6 +184,13 @@ val MIGRATION_14_15 = androidx.room.migration.Migration(14, 15) { database ->
  */
 val MIGRATION_15_16 = androidx.room.migration.Migration(15, 16) { database ->
     mergeSameTitleAlbums(database)
+}
+
+/** Indexes for the home screen lists, which otherwise sort the whole library on every change. */
+val MIGRATION_16_17 = androidx.room.migration.Migration(16, 17) { database ->
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isExcluded_playCount_lastPlayedAt` ON `tracks` (`isExcluded`, `playCount`, `lastPlayedAt`)")
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isExcluded_dateAdded` ON `tracks` (`isExcluded`, `dateAdded`)")
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isFavorite_titleSort` ON `tracks` (`isFavorite`, `titleSort`)")
 }
 
 fun mergeSameTitleAlbums(database: androidx.sqlite.db.SupportSQLiteDatabase) {

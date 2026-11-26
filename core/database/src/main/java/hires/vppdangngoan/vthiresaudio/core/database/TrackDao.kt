@@ -196,6 +196,21 @@ interface TrackDao {
     @Query("SELECT * FROM library_tracks AS tracks ORDER BY playCount DESC, lastPlayedAt DESC LIMIT 50")
     fun observeMostPlayed(): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM library_tracks AS tracks ORDER BY playCount DESC, lastPlayedAt DESC LIMIT 50")
+    suspend fun getMostPlayed(): List<TrackEntity>
+
+    @Query("SELECT * FROM library_tracks AS tracks ORDER BY dateAdded DESC LIMIT 50")
+    suspend fun getRecentlyAdded(): List<TrackEntity>
+
+    @Query("SELECT * FROM library_tracks AS tracks WHERE playCount = 0 ORDER BY dateAdded DESC, titleSort LIMIT 50")
+    suspend fun getUnplayed(): List<TrackEntity>
+
+    @Query("SELECT * FROM library_tracks AS tracks WHERE isFavorite = 1 ORDER BY titleSort LIMIT :limit")
+    suspend fun getFavoritePreview(limit: Int): List<TrackEntity>
+
+    @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playback_history ON tracks.id = playback_history.trackId GROUP BY tracks.id ORDER BY MAX(playback_history.playedAt) DESC LIMIT :limit")
+    suspend fun getHistoryPreview(limit: Int): List<TrackEntity>
+
     @Query("SELECT * FROM library_tracks AS tracks ORDER BY dateAdded DESC LIMIT 50")
     fun observeRecentlyAdded(): Flow<List<TrackEntity>>
 
@@ -231,6 +246,10 @@ interface TrackDao {
 
     @Query("UPDATE tracks SET lyricsId = :lyricsId WHERE id = :trackId")
     suspend fun setLyricsId(trackId: Long, lyricsId: Long?)
+
+    /** Ends a Navidrome lyric lookup: links what was found and stores the final fingerprint. */
+    @Query("UPDATE tracks SET lyricsId = COALESCE(lyricsId, :lyricsId), sidecarFingerprint = :fingerprint WHERE sourceId = :sourceId AND uri = :uri AND sidecarFingerprint = :pending")
+    suspend fun finishPendingLyrics(sourceId: Long, uri: String, pending: String, fingerprint: String, lyricsId: Long?)
 
     @Query("UPDATE tracks SET metadataEdited = 0, metadataVersion = 0 WHERE id = :trackId")
     suspend fun clearMetadataOverride(trackId: Long)
@@ -508,12 +527,38 @@ interface LibraryDao {
     @Query("SELECT albums.id AS id, albums.title AS title, artists.name AS artist, (SELECT artworkId FROM library_tracks AS tracks WHERE albumId = albums.id AND artworkId IS NOT NULL LIMIT 1) AS artworkId FROM albums INNER JOIN library_tracks AS tracks ON tracks.albumId = albums.id LEFT JOIN artists ON artists.id = albums.artistId GROUP BY albums.id ORDER BY MAX(tracks.dateAdded) DESC LIMIT :limit")
     fun observeRecentlyAddedAlbums(limit: Int): Flow<List<RecentAlbum>>
 
+    @Query("SELECT albums.id AS id, albums.title AS title, artists.name AS artist, (SELECT artworkId FROM library_tracks AS tracks WHERE albumId = albums.id AND artworkId IS NOT NULL LIMIT 1) AS artworkId FROM albums INNER JOIN library_tracks AS tracks ON tracks.albumId = albums.id LEFT JOIN artists ON artists.id = albums.artistId GROUP BY albums.id ORDER BY MAX(tracks.dateAdded) DESC LIMIT :limit")
+    suspend fun getRecentlyAddedAlbumsFull(limit: Int): List<RecentAlbum>
+
+    @Query("SELECT albumId FROM library_tracks AS tracks WHERE albumId IS NOT NULL ORDER BY dateAdded DESC LIMIT :limit")
+    suspend fun newestTrackAlbumIds(limit: Int): List<Long>
+
+    @Query("SELECT albums.id AS id, albums.title AS title, artists.name AS artist, (SELECT artworkId FROM library_tracks AS tracks WHERE albumId = albums.id AND artworkId IS NOT NULL LIMIT 1) AS artworkId FROM albums LEFT JOIN artists ON artists.id = albums.artistId WHERE albums.id IN (:ids)")
+    suspend fun recentAlbumsById(ids: List<Long>): List<RecentAlbum>
+
+    /**
+     * Albums ordered by their newest track, like [getRecentlyAddedAlbumsFull], but read from the
+     * newest tracks through the dateAdded index instead of grouping the whole library.
+     */
+    @Transaction
+    suspend fun getRecentlyAddedAlbums(limit: Int): List<RecentAlbum> {
+        val window = limit * RECENT_ALBUM_WINDOW
+        val newest = newestTrackAlbumIds(window)
+        val ids = newest.distinct().take(limit)
+        // Fewer albums than asked inside a full window (a few huge albums added last): group everything.
+        if (ids.size < limit && newest.size == window) return getRecentlyAddedAlbumsFull(limit)
+        val byId = recentAlbumsById(ids).associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
     @Query("SELECT qualityCategory AS category, SUM(fileSize) AS sizeBytes, COUNT(*) AS trackCount, COUNT(DISTINCT albumId) AS albumCount, SUM(playCount) AS playCount FROM library_tracks AS tracks GROUP BY category")
     fun observeCategoryStats(): Flow<List<LibraryCategoryStats>>
 
     @Query("SELECT qualityCategory AS category, SUM(fileSize) AS sizeBytes, COUNT(*) AS trackCount, COUNT(DISTINCT albumId) AS albumCount, SUM(playCount) AS playCount FROM library_tracks AS tracks GROUP BY category")
     suspend fun getCategoryStats(): List<LibraryCategoryStats>
 }
+
+private const val RECENT_ALBUM_WINDOW = 50
 
 data class CodecCount(val codec: String?, val count: Int)
 data class AudioPropertyCount(val value: Int, val count: Int)

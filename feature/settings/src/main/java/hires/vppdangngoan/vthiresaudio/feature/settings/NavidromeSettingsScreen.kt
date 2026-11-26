@@ -132,6 +132,7 @@ private fun NavidromeSyncStatus(info: WorkInfo?) {
             "loading_albums" -> "Đang tải danh sách album…"
             "loading_songs" -> "Đang tải danh sách bài hát…"
             "syncing" -> "Đang đồng bộ album $album/$total"
+            "lyrics" -> "Đang tải lời bài hát $album/$total"
             else -> if (info.state == WorkInfo.State.ENQUEUED) "Đang chờ mạng để đồng bộ…" else "Đang chuẩn bị đồng bộ…"
         }
         Text(stageLabel, style = androidx.compose.material3.MaterialTheme.typography.titleSmall)
