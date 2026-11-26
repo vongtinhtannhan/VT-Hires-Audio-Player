@@ -179,6 +179,7 @@ fun SettingsHubScreen(
     var performanceMode by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(appPrefs.getString("scan_performance", "slow") ?: "slow") }
 
     val workManager = androidx.compose.runtime.remember { androidx.work.WorkManager.getInstance(context) }
+    var pendingLocalRemoval by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<hires.vppdangngoan.vthiresaudio.core.database.MusicSourceEntity?>(null) }
     val lyricDownloadWork by androidx.compose.runtime.remember { workManager.getWorkInfosForUniqueWorkFlow(hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.UNIQUE_DOWNLOAD) }.collectAsState(emptyList())
     val lyricTranslationWork by androidx.compose.runtime.remember { workManager.getWorkInfosForUniqueWorkFlow(hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.UNIQUE_TRANSLATE) }.collectAsState(emptyList())
     val navidromeSyncWork by androidx.compose.runtime.remember { workManager.getWorkInfosForUniqueWorkFlow(hires.vppdangngoan.vthiresaudio.feature.settings.NavidromeSyncWorker.UNIQUE_WORK) }.collectAsState(emptyList())
@@ -198,7 +199,10 @@ fun SettingsHubScreen(
 
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            // Only read access is needed. Some providers grant no write access, and asking for both
+            // in one call then keeps neither.
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                .onFailure { android.widget.Toast.makeText(context, if (vi) "Không giữ được quyền đọc thư mục này" else "Could not keep read access to this folder", android.widget.Toast.LENGTH_LONG).show() }
             hires.vppdangngoan.vthiresaudio.source.local.LocalScanScheduler.rememberTree(context, uri)
             scope.launch {
                 val draft = hires.vppdangngoan.vthiresaudio.core.database.MusicSourceEntity(name = (uri.lastPathSegment ?: uri.toString()), type = "local", rootUri = uri.toString())
@@ -302,14 +306,25 @@ fun SettingsHubScreen(
                             Text(source.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                             if (permissionMissing) Text(if (vi) "Mất quyền truy cập — thêm lại thư mục để cấp quyền" else "Access lost — add the folder again to grant access", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
-                        androidx.compose.material3.IconButton(onClick = {
-                            scope.launch { hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.maintain { sourceDao.removeSourceAndLibrary(source.id) } }
-                            runCatching {
-                                context.contentResolver.releasePersistableUriPermission(sourceUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                            }
-                        }) { Icon(Icons.Outlined.DeleteOutline, if (vi) "Xoá thư mục" else "Remove folder", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        androidx.compose.material3.IconButton(onClick = { pendingLocalRemoval = source }) { Icon(Icons.Outlined.DeleteOutline, if (vi) "Xoá thư mục" else "Remove folder", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
+            }
+
+            pendingLocalRemoval?.let { source ->
+                val trackCount by androidx.compose.runtime.remember(source.id) { sourceDao.observeTrackCount(source.id) }.collectAsState(0)
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pendingLocalRemoval = null },
+                    title = { Text(if (vi) "Gỡ thư mục ${source.name}?" else "Remove folder ${source.name}?") },
+                    text = { Text(if (vi) "$trackCount bài sẽ bị gỡ khỏi thư viện, cùng lịch sử nghe, yêu thích và vị trí trong playlist của chúng. File trên máy không bị xoá." else "$trackCount songs will be removed from the library, with their listening history, favourites and playlist entries. Files on the device are not deleted.") },
+                    confirmButton = {
+                        Button(onClick = {
+                            pendingLocalRemoval = null
+                            removeLocalSource(context, workManager, sourceDao, source)
+                        }, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) { Text(if (vi) "Gỡ thư mục" else "Remove") }
+                    },
+                    dismissButton = { androidx.compose.material3.OutlinedButton(onClick = { pendingLocalRemoval = null }) { Text(if (vi) "Huỷ" else "Cancel") } },
+                )
             }
 
             SettingsSectionLabel(if (vi) "Bảo trì" else "Maintenance")
@@ -731,6 +746,41 @@ fun AppearanceSettingsScreen(
         SettingsGroup {
             SettingsBlock {
                 SettingsSegmented(listOf("vi" to "Tiếng Việt", "en" to "English"), if (vietnamese) "vi" else "en") { onVietnameseChange(it == "vi") }
+            }
+        }
+    }
+}
+
+
+/**
+ * Removes a local folder source: stops its scan, deletes its library rows, prunes cover files no
+ * longer referenced and returns the folder grant. Runs outside the screen's scope so leaving the
+ * page cannot stop it halfway.
+ */
+private fun removeLocalSource(
+    context: android.content.Context,
+    workManager: androidx.work.WorkManager,
+    sourceDao: hires.vppdangngoan.vthiresaudio.core.database.MusicSourceDao,
+    source: hires.vppdangngoan.vthiresaudio.core.database.MusicSourceEntity,
+) {
+    val app = context.applicationContext
+    workManager.cancelUniqueWork(hires.vppdangngoan.vthiresaudio.source.local.LocalScanScheduler.uniqueName(source.id))
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+        runCatching {
+            hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.maintain {
+                sourceDao.removeSourceAndLibrary(source.id)
+                hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.prune(
+                    app, hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider.get(app).artworkDao().storedPaths(),
+                )
+            }
+        }.onFailure { hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog.record(app, "remove-source", it) }
+        val uri = android.net.Uri.parse(source.rootUri)
+        if (uri.scheme == "content") {
+            // Release exactly the flags that were persisted; asking for more throws and keeps the grant.
+            app.contentResolver.persistedUriPermissions.filter { it.uri == uri }.forEach { grant ->
+                val flags = (if (grant.isReadPermission) android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                    (if (grant.isWritePermission) android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                runCatching { app.contentResolver.releasePersistableUriPermission(uri, flags) }
             }
         }
     }

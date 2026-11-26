@@ -94,6 +94,7 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
         return client(config).use { remote ->
             val generation = System.currentTimeMillis()
             database.trackDao().clearSeen(config.sourceId)
+            val knownUris = database.trackDao().scanSnapshot(config.sourceId).mapTo(HashSet()) { it.uri }
             val entries = remote.list()
             val audio = entries.filter { !it.directory && it.path.substringAfterLast('.', "").lowercase() in audioExtensions }
             // An unmounted NAS volume lists successfully but empty; never treat that as deletion.
@@ -217,10 +218,18 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                             null
                         }.firstOrNull()
                         // Keep large embedded art; ArtworkFileStore downsamples and compresses it.
-                        val coverBytes = retriever.embeddedPicture
-                            ?: (if (entry.path.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("ogg", "opus")) runCatching { remote.open(entry.path).use { input -> hires.vppdangngoan.vthiresaudio.core.common.OggArtworkReader.read(input) { android.util.Base64.decode(it, android.util.Base64.DEFAULT) } } }.getOrNull() else null)
-                            ?: folderCover?.let { cover -> remote.open(cover.path).use { it.readBytesLimited(MAX_ARTWORK_BYTES) } }
-                        val artworkId = coverBytes?.let { database.artworkDao().upsert(ArtworkFileStore.save(context, it, "image/jpeg")) } ?: existing?.artworkId
+                        // Album art is optional: an unreadable or undecodable cover must not cost the
+                        // track its tags, so every step here fails soft and keeps the previous cover.
+                        val artworkId = runCatching {
+                            val coverBytes = retriever.embeddedPicture
+                                ?: (if (entry.path.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("ogg", "opus")) runCatching { remote.open(entry.path).use { input -> hires.vppdangngoan.vthiresaudio.core.common.OggArtworkReader.read(input) { android.util.Base64.decode(it, android.util.Base64.DEFAULT) } } }.getOrNull() else null)
+                                ?: folderCover?.let { cover -> remote.open(cover.path).use { it.readBytesLimited(MAX_ARTWORK_BYTES) } }
+                            coverBytes?.let { database.artworkDao().upsert(ArtworkFileStore.save(context, it, ArtworkFileStore.mimeTypeOf(it))) }
+                        }.getOrElse { error ->
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            DiagnosticLog.record(context, "remote-artwork", error)
+                            null
+                        } ?: existing?.artworkId
                         pendingTracks += TrackEntity(
                             id = existing?.id ?: 0, sourceId = config.sourceId, uri = uri,
                             title = meta(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: base,
@@ -262,6 +271,8 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                 } finally { data.close() }
             }
             flushPending()
+            val relinked = database.trackDao().relinkMovedTracks(config.sourceId, generation, knownUris)
+            if (relinked > 0) DiagnosticLog.record(context, "remote-scan", "$relinked moved/renamed files kept their history and playlists")
             database.trackDao().deleteNotSeen(config.sourceId, generation)
             database.trackDao().clearSeen(config.sourceId)
             LibraryMutationGate.afterWrites {
@@ -504,7 +515,14 @@ private class SmbRemoteClient(private val appContext: Context, private val confi
             }
         }
 
-    override fun open(path: String): InputStream = SmbFile(rootUrl + path.split('/').joinToString("/") { encode(it) }, context).inputStream
+    override fun open(path: String): InputStream {
+        val file = SmbFile(rootUrl + path.split('/').joinToString("/") { encode(it) }, context)
+        val stream = try { file.inputStream } catch (error: Exception) { file.close(); throw error }
+        // Closing the stream must also release the SmbFile's tree handle.
+        return object : java.io.FilterInputStream(stream) {
+            override fun close() { try { super.close() } finally { file.close() } }
+        }
+    }
 
     override fun close() {
         context.close()
@@ -536,8 +554,8 @@ private fun InputStream.readNBytesBounded(length: Int): ByteArray {
     var count = 0
     while (count < length) {
         val read = read(bytes, count, length - count)
-        if (read < 0) break
-        if (read == 0) continue
+        // A stream that returns 0 is not making progress; stop instead of spinning.
+        if (read <= 0) break
         count += read
     }
     return bytes.copyOf(count)

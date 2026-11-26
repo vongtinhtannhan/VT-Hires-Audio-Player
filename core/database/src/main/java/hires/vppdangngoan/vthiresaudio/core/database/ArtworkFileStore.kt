@@ -71,6 +71,21 @@ object ArtworkFileStore {
         require(outWidth > 0 && outHeight > 0) { "Ảnh không hợp lệ hoặc định dạng không được hỗ trợ" }
     }
 
+    /** MIME type from the image signature; covers are not always JPEG whatever the container says. */
+    fun mimeTypeOf(bytes: ByteArray): String {
+        fun at(index: Int) = bytes.getOrNull(index)?.toInt()?.and(0xFF) ?: -1
+        fun ascii(from: Int, text: String) = text.indices.all { at(from + it) == text[it].code }
+        return when {
+            at(0) == 0xFF && at(1) == 0xD8 -> "image/jpeg"
+            at(0) == 0x89 && ascii(1, "PNG") -> "image/png"
+            ascii(0, "RIFF") && ascii(8, "WEBP") -> "image/webp"
+            ascii(0, "GIF8") -> "image/gif"
+            ascii(0, "BM") -> "image/bmp"
+            ascii(4, "ftyp") -> "image/heif"
+            else -> "image/jpeg"
+        }
+    }
+
     fun save(context: Context, bytes: ByteArray, mimeType: String?): ArtworkEntity {
         // Hashing and header parsing need no lock, so parallel scan workers do them concurrently.
         val bounds = imageBounds(bytes)

@@ -201,7 +201,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             } catch (error: Throwable) {
                 android.util.Log.e("VTPlayback", "Could not connect to PlaybackService", error)
                 DiagnosticLog.record(appContext, "playback-service", error)
-                reportError(error.message ?: "Không thể kết nối dịch vụ phát nhạc")
+                reportError(error.message ?: hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không thể kết nối dịch vụ phát nhạc", "Cannot connect to the playback service"))
             }
         }
     }
@@ -235,7 +235,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                 android.os.Bundle().apply { putString("query", query); putBundle("extras", extras) },
             ).await()
             if (requestId == queueRequestId && result.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) {
-                reportError("Không tìm thấy bài hát phù hợp trong thư viện")
+                reportError(hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không tìm thấy bài hát phù hợp trong thư viện", "No matching song in the library"))
             }
         }
     }
@@ -258,7 +258,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                 if (requestId != queueRequestId) return@launch
                 if (items.isEmpty()) {
                     if (pendingQueue == PendingQueueRequest.Preparing) pendingQueue = null
-                    reportError("Không thể đọc bài hát đã chọn. Hãy kiểm tra quyền truy cập và nguồn nhạc.")
+                    reportError(hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không thể đọc bài hát đã chọn. Hãy kiểm tra quyền truy cập và nguồn nhạc.", "Cannot read the selected song. Check access permission and the music source."))
                     return@launch
                 }
                 applyDirectQueue(items, startIndex)
@@ -269,7 +269,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             catch (error: Exception) {
                 if (requestId == queueRequestId) {
                     if (pendingQueue == PendingQueueRequest.Preparing) pendingQueue = null
-                    reportError(error.message ?: "Không thể chuẩn bị danh sách phát")
+                    reportError(error.message ?: hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không thể chuẩn bị danh sách phát", "Could not prepare the queue"))
                 }
             }
         }
@@ -319,16 +319,16 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     fun setSleepTimerSongs(songs: Int) = sendSleepTimer("songs", songs)
     fun cancelSleepTimer() = sendSleepTimer("cancel", 0)
     private fun sendSleepTimer(type: String, value: Int) {
-        val player = controller ?: run { reportError("Playback service is not connected"); return }
+        val player = controller ?: run { reportError(hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Dịch vụ phát nhạc chưa kết nối", "Playback service is not connected")); return }
         scope.launch {
             try {
                 val result = player.sendCustomCommand(
                     androidx.media3.session.SessionCommand(SLEEP_TIMER_ACTION, android.os.Bundle.EMPTY),
                     android.os.Bundle().apply { putString("sleep_type", type); putInt("sleep_value", value) }
                 ).await()
-                if (result.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) reportError("Could not apply sleep timer")
+                if (result.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) reportError(hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không thể đặt hẹn giờ ngủ", "Could not apply sleep timer"))
             } catch (error: CancellationException) { throw error }
-            catch (error: Exception) { reportError(error.message ?: "Could not apply sleep timer") }
+            catch (error: Exception) { reportError(error.message ?: hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không thể đặt hẹn giờ ngủ", "Could not apply sleep timer")) }
         }
     }
     fun reportError(message: String) {
@@ -413,11 +413,11 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             try {
                 val response = result.await()
                 if (requestId == queueRequestId && response.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) {
-                    reportError("Không thể áp dụng danh sách phát. Hãy chọn lại bài hát.")
+                    reportError(hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không thể áp dụng danh sách phát. Hãy chọn lại bài hát.", "Could not apply the queue. Please pick the song again."))
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (requestId == queueRequestId) reportError(error.message ?: "Không thể kết nối dịch vụ phát nhạc")
+                if (requestId == queueRequestId) reportError(error.message ?: hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không thể kết nối dịch vụ phát nhạc", "Cannot connect to the playback service"))
             }
         }
     }
@@ -671,7 +671,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     }
 
     private fun formatOutputDevice(device: android.media.AudioDeviceInfo): String {
-        val name = device.productName?.toString()?.trim().orEmpty().ifBlank { "Không rõ thiết bị" }
+        val name = device.productName?.toString()?.trim().orEmpty().ifBlank { hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không rõ thiết bị", "Unknown device") }
         return PlaybackPresentation.outputDeviceLabel(device.type, name)
     }
 }

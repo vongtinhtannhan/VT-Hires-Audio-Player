@@ -52,6 +52,18 @@ object LibraryMutationGate {
         } } }
     }
 
+    /**
+     * [write] for short database writes made from the UI: while maintenance (restore, source removal)
+     * runs, the write is skipped and null returned, instead of silently ending the caller's coroutine.
+     * Keep network calls and translation outside, so they never hold the gate.
+     */
+    suspend fun <T> writeUnlessMaintaining(block: suspend () -> T): T? = try {
+        write(block)
+    } catch (cancelled: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        null
+    }
+
     suspend fun <T> maintain(block: suspend () -> T): T = maintenance.withLock {
         val current = currentCoroutineContext().job
         val (wait, active) = state.withLock {

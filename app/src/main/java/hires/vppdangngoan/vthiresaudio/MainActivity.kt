@@ -157,6 +157,10 @@ class MainActivity : ComponentActivity() {
 
     private var pendingNavigation by mutableStateOf<Intent?>(null)
 
+    private companion object {
+        const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -190,11 +194,15 @@ class MainActivity : ComponentActivity() {
                 val controller = playbackController
                 val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
                 androidx.compose.runtime.LaunchedEffect(controller) {
-                    if (Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(
+                    // Ask once per install: the effect re-runs on every activity re-creation (rotation,
+                    // theme change), and a user who said no should not be asked again each time.
+                    if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean(KEY_NOTIFICATION_ASKED, false) &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.POST_NOTIFICATIONS,
                         ) != PackageManager.PERMISSION_GRANTED
                     ) {
+                        prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
                         // Do not block startup forever when the media service has no queue
                         // or cannot connect. Notification permission is independent of playback.
                         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)

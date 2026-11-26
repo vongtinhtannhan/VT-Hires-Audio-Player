@@ -313,7 +313,9 @@ class LocalMusicScanner(
                 artworkReadComplete = false
                 null
             }
-            val artworkId = cover?.let { onArtwork(candidate.uri.toString(), it, "image/jpeg") }
+            val stored = cover?.let { storeCover(candidate.uri.toString(), it, onArtwork) }
+            if (stored?.failed == true) artworkReadComplete = false
+            val artworkId = stored?.id
             val artistName = metadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
             val albumArtist = metadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST) ?: artistName
             val artistId = artistName?.let { onArtist(it) }
@@ -357,7 +359,7 @@ class LocalMusicScanner(
                     bitrate = audioFormat?.getIntegerOrNull(MediaFormat.KEY_BIT_RATE)?.div(1000) ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.div(1000)
                 )
             ).also {
-                if (artworkReadComplete && cover == null) MissingArtworkCache.record(context, candidate.uri.toString(), candidate.size, candidate.modifiedAt)
+                if (artworkReadComplete && (cover == null || stored?.rejected == true)) MissingArtworkCache.record(context, candidate.uri.toString(), candidate.size, candidate.modifiedAt)
                 else MissingArtworkCache.remove(context, candidate.uri.toString(), candidate.size, candidate.modifiedAt)
             }
         } finally {
@@ -368,6 +370,24 @@ class LocalMusicScanner(
     private fun readMediaStoreAlbumArt(albumId: Long): ByteArray? {
         val uri = Uri.parse("content://media/external/audio/albumart/$albumId")
         return context.contentResolver.openInputStream(uri)?.use { it.readBoundedBytes(MAX_ARTWORK_BYTES) }
+    }
+
+    private class StoredCover(val id: Long?, val rejected: Boolean = false, val failed: Boolean = false)
+
+    /**
+     * Album art is optional: a cover that cannot be decoded (or saved) must never keep the track
+     * itself out of the library. An undecodable image counts as "no cover" for this file version.
+     */
+    private suspend fun storeCover(uri: String, cover: ByteArray, onArtwork: suspend (String, ByteArray, String?) -> Long?): StoredCover = try {
+        StoredCover(onArtwork(uri, cover, hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore.mimeTypeOf(cover)))
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (error: IllegalArgumentException) {
+        hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog.record(context, "local-scan-artwork", "unreadable cover skipped: ${error.message}")
+        StoredCover(null, rejected = true)
+    } catch (error: Exception) {
+        hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog.record(context, "local-scan-artwork", error)
+        StoredCover(null, failed = true)
     }
 
     private suspend fun readTrack(file: ScanNode, sourceId: Long, siblings: List<ScanNode>, generation: Long, onArtwork: suspend (String, ByteArray, String?) -> Long?, onLyrics: suspend (String, String) -> Long?, onArtist: suspend (String) -> Long?, onAlbum: suspend (String, Long?, Int?) -> Long?): TrackEntity {
@@ -390,7 +410,9 @@ class LocalMusicScanner(
                 artworkReadComplete = false
                 null
             }
-            val artworkId = cover?.let { onArtwork(uri.toString(), it, "image/jpeg") }
+            val stored = cover?.let { storeCover(uri.toString(), it, onArtwork) }
+            if (stored?.failed == true) artworkReadComplete = false
+            val artworkId = stored?.id
             // Read a sidecar LRC file with the same base name when available.
             val lyricsId = findSidecarLyrics(file, siblings)?.let { onLyrics(uri.toString(), it) }
             val artistName = metadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
@@ -437,7 +459,7 @@ class LocalMusicScanner(
                         ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.div(1000)
                 )
             ).also {
-                if (artworkReadComplete && cover == null) MissingArtworkCache.record(context, uri.toString(), fileSize, modifiedAt)
+                if (artworkReadComplete && (cover == null || stored?.rejected == true)) MissingArtworkCache.record(context, uri.toString(), fileSize, modifiedAt)
                 else MissingArtworkCache.remove(context, uri.toString(), fileSize, modifiedAt)
             }
         } finally {

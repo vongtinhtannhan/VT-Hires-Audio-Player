@@ -72,6 +72,9 @@ class PlaybackService : MediaLibraryService() {
     // PLAYER_STATE_IDLE (no routed output). Keep this strictly one-shot per media
     // transition: it is a renderer recovery, not a playback retry loop.
     private var audioSinkRecoveryAttempted = false
+    private var queuePersisted = false
+    private var queuePersistPending = false
+    @Volatile private var queuePersistGeneration = 0L
     private val sleepCompletions = SleepCompletionCounter()
     private val sleepTimerHandler = Handler(Looper.getMainLooper())
     private val sleepTimerStop = Runnable {
@@ -226,7 +229,7 @@ class PlaybackService : MediaLibraryService() {
                         progressHandler.post {
                             if (!destroyed && ::player.isInitialized) {
                                 player.pause()
-                                eventNotifier.show("usb-strict", "USB Hi-Fi Strict đã dừng", state.message)
+                                eventNotifier.show("usb-strict", AppLanguage.text(applicationContext, "USB Hi-Fi Strict đã dừng", "USB Hi-Fi Strict stopped"), state.message)
                             }
                         }
                     }
@@ -326,6 +329,10 @@ class PlaybackService : MediaLibraryService() {
         })
 
         player.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                scheduleQueuePersist()
+            }
+
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                 replayGainTags = ReplayGain.tagsFrom(tracks)
                 applyReplayGain()
@@ -335,7 +342,7 @@ class PlaybackService : MediaLibraryService() {
                 val now = System.currentTimeMillis()
                 // A user skipping quickly is not a problem; only automatic back-to-back transitions are.
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && lastTransitionAt > 0L && now - lastTransitionAt < 1_500L) {
-                    eventNotifier.show("rapid-transition", "Đang chuyển bài liên tục", "Đã chuyển sang ${mediaItem?.mediaMetadata?.title ?: "bài tiếp theo"}; playback vẫn giữ hàng đợi.", 5_000L)
+                    eventNotifier.show("rapid-transition", AppLanguage.text(applicationContext, "Đang chuyển bài liên tục", "Tracks are skipping in quick succession"), AppLanguage.text(applicationContext, "Đã chuyển sang ${mediaItem?.mediaMetadata?.title ?: "bài tiếp theo"}; playback vẫn giữ hàng đợi.", "Now on ${mediaItem?.mediaMetadata?.title ?: "the next track"}; the queue is kept."), 5_000L)
                 }
                 lastTransitionAt = now
                 player.setWakeMode(PlaybackPresentation.wakeMode(mediaItem?.mediaId))
@@ -434,7 +441,7 @@ class PlaybackService : MediaLibraryService() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val uri = player.currentMediaItem?.mediaId
                 DiagnosticLog.record(applicationContext, "playback-error", error)
-                eventNotifier.show("playback-error", "Không thể phát bài hát", PlaybackPresentation.friendlyError(error.message, uri), 5_000L)
+                eventNotifier.show("playback-error", AppLanguage.text(applicationContext, "Không thể phát bài hát", "Cannot play this song"), PlaybackPresentation.friendlyError(error.message, uri), 5_000L)
                 if (uri != null && PlaybackPresentation.shouldRetry(uri, error.message) &&
                     (recoveryUri == null || uri == recoveryUri) && !recoveryAttempted
                 ) {
@@ -473,7 +480,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaLibrarySession
 
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
-        if (!player.playWhenReady) stopSelf() else eventNotifier.show("task-removed", "Playback đang chạy nền", "Android đã đóng giao diện app; dịch vụ phát vẫn tiếp tục.", 60_000L)
+        if (!player.playWhenReady) stopSelf() else eventNotifier.show("task-removed", AppLanguage.text(applicationContext, "Playback đang chạy nền", "Playing in the background"), AppLanguage.text(applicationContext, "Android đã đóng giao diện app; dịch vụ phát vẫn tiếp tục.", "The app window was closed; playback continues."), 60_000L)
         super.onTaskRemoved(rootIntent)
     }
 
@@ -484,7 +491,13 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         destroyed = true
-        if (::player.isInitialized) savePlaybackPosition()
+        if (::player.isInitialized) {
+            savePlaybackPosition()
+            if (queuePersistPending) {
+                val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.filter(String::isNotEmpty)
+                if (ids.isNotEmpty() || queuePersisted) hires.vppdangngoan.vthiresaudio.core.common.SavedQueueStore.write(applicationContext, ids)
+            }
+        }
         floatingLyrics?.close()
         floatingLyrics = null
         snapshotHistoryPosition()
@@ -514,12 +527,12 @@ class PlaybackService : MediaLibraryService() {
                     when {
                         caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
                         caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "4G/5G"
-                        else -> "mạng khác"
+                        else -> AppLanguage.text(applicationContext, "mạng khác", "other network")
                     }
-                } ?: "mạng"
+                } ?: AppLanguage.text(applicationContext, "mạng", "network")
                 val previous = lastNetworkTransport
                 lastNetworkTransport = transport
-                if (previous != null && previous != transport) eventNotifier.show("network-switch", "Đã chuyển mạng", "$previous → $transport. Playback remote sẽ tiếp tục thử kết nối.")
+                if (previous != null && previous != transport) eventNotifier.show("network-switch", AppLanguage.text(applicationContext, "Đã chuyển mạng", "Network changed"), AppLanguage.text(applicationContext, "$previous → $transport. Playback remote sẽ tiếp tục thử kết nối.", "$previous → $transport. Remote playback will keep reconnecting."))
             }
             override fun onLost(network: android.net.Network) {
                 // Wi-Fi/cellular handovers lose the network briefly, and local playback does not care.
@@ -527,7 +540,7 @@ class PlaybackService : MediaLibraryService() {
                     if (destroyed || !::player.isInitialized || manager.activeNetwork != null) return@postDelayed
                     val id = player.currentMediaItem?.mediaId.orEmpty()
                     if (id.startsWith("smb://") || id.startsWith("webdav://") || id.startsWith("navidrome://")) {
-                        eventNotifier.show("network-lost", "Mất kết nối mạng", "Playback remote sẽ thử kết nối lại khi mạng sẵn sàng.")
+                        eventNotifier.show("network-lost", AppLanguage.text(applicationContext, "Mất kết nối mạng", "Network lost"), AppLanguage.text(applicationContext, "Playback remote sẽ thử kết nối lại khi mạng sẵn sàng.", "Remote playback will reconnect when the network is back."))
                     }
                 }, 4_000L)
             }
@@ -545,6 +558,32 @@ class PlaybackService : MediaLibraryService() {
         android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
         android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
     )
+
+    /**
+     * The queue is saved here, not only by the UI's controller: Android Auto, voice requests and
+     * playback that continues after the app's task is closed change the queue with no UI alive.
+     * Writes are debounced because a library queue is appended in batches.
+     */
+    private fun scheduleQueuePersist() {
+        queuePersistPending = true
+        progressHandler.removeCallbacks(queuePersister)
+        progressHandler.postDelayed(queuePersister, QUEUE_PERSIST_DELAY_MS)
+    }
+
+    private val queuePersister = Runnable {
+        queuePersistPending = false
+        if (destroyed || !::player.isInitialized) return@Runnable
+        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.filter(String::isNotEmpty)
+        // An empty timeline at startup is "not restored yet", not "the user cleared the queue".
+        if (ids.isEmpty() && !queuePersisted) return@Runnable
+        queuePersisted = ids.isNotEmpty()
+        val generation = ++queuePersistGeneration
+        serviceScope.launch {
+            if (generation != queuePersistGeneration) return@launch
+            hires.vppdangngoan.vthiresaudio.core.common.SavedQueueStore.write(applicationContext, ids)
+        }
+        savePlaybackPosition()
+    }
 
     private fun savePlaybackPosition() {
         val uri = player.currentMediaItem?.mediaId ?: return
@@ -1033,7 +1072,22 @@ class PlaybackService : MediaLibraryService() {
                 SessionResult(SessionResult.RESULT_SUCCESS)
             }
         }
+        /**
+         * The library (titles, file and share paths, listening history) is offered only to this app,
+         * car hosts and controllers the system trusts (system UI, Bluetooth, apps holding
+         * MEDIA_CONTENT_CONTROL). Any other installed app may still control playback.
+         */
+        private fun canBrowse(browser: MediaSession.ControllerInfo): Boolean =
+            browser.packageName == context.packageName || service.isAutomotiveController(browser.packageName) ||
+                browser.packageName in WEAR_CONTROLLERS || browser.isTrusted
+
+        private fun <T : Any> denied(browser: MediaSession.ControllerInfo): ListenableFuture<LibraryResult<T>> {
+            DiagnosticLog.record(context, "media-browse", "denied package=${browser.packageName}")
+            return Futures.immediateFuture(LibraryResult.ofError<T>(SessionError.ERROR_PERMISSION_DENIED))
+        }
+
         override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: MediaLibraryService.LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> {
+            if (!canBrowse(browser)) return denied(browser)
             // Android Auto shows only a few root tabs and says how many in the root hints.
             val limit = params?.extras?.getInt(androidx.media3.session.MediaConstants.EXTRAS_KEY_ROOT_CHILDREN_LIMIT, 0) ?: 0
             if (limit > 0) rootChildrenLimits[browser.packageName] = limit else rootChildrenLimits.remove(browser.packageName)
@@ -1063,6 +1117,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            if (!canBrowse(browser)) return denied(browser)
             if (parentId == ROOT_ID || parentId == MORE_ID) {
                 val (root, more) = rootChildren(browser)
                 val categories = if (parentId == ROOT_ID) root else more
@@ -1115,6 +1170,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
+            if (!canBrowse(browser)) return denied(browser)
             if (mediaId == ROOT_ID) return Futures.immediateFuture(LibraryResult.ofItem(category(ROOT_ID, "Music"), null))
             if (mediaId == MORE_ID) return Futures.immediateFuture(LibraryResult.ofItem(category(MORE_ID, "More"), null))
             rootCategories().firstOrNull { it.mediaId == mediaId }?.let { return Futures.immediateFuture(LibraryResult.ofItem(it, null)) }
@@ -1131,6 +1187,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onSearch(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: MediaLibraryService.LibraryParams?): ListenableFuture<LibraryResult<Void>> {
+            if (!canBrowse(browser)) return denied(browser)
             // Hosts only call onGetSearchResult after notifySearchResultChanged.
             executor.execute {
                 val count = try {
@@ -1145,7 +1202,8 @@ class PlaybackService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofVoid())
         }
 
-        override fun onGetSearchResult(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = executor.submit<LibraryResult<ImmutableList<MediaItem>>> {
+        override fun onGetSearchResult(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            if (!canBrowse(browser)) denied(browser) else executor.submit<LibraryResult<ImmutableList<MediaItem>>> {
             try {
                 if (query.isBlank()) return@submit LibraryResult.ofItemList(ImmutableList.of(), params)
                 val dao = MusicDatabaseProvider.get(context).libraryDao()
@@ -1217,12 +1275,14 @@ class PlaybackService : MediaLibraryService() {
             const val MORE_ID = "more"
             const val SEARCH_RESULT_LIMIT = 100
             const val VOICE_QUEUE_LIMIT = 200
+            val WEAR_CONTROLLERS = setOf("com.google.android.wearable.app", "com.google.android.apps.wearables.maestro.companion")
         }
     }
 
     private companion object {
         const val ROOT_ID = "root"
         const val HISTORY_WRITE_INTERVAL_MS = 30_000L
+        const val QUEUE_PERSIST_DELAY_MS = 1_000L
         val AUTOMOTIVE_CONTROLLERS = setOf(
             "com.google.android.projection.gearhead", "com.google.android.carassistant",
             "com.google.android.gms.car", "androidx.car.app.hosts",

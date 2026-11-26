@@ -63,9 +63,14 @@ class PcmEqualizer {
         if (output.capacity() < frames * channels * 4) output = ByteBuffer.allocateDirect(frames * channels * 4).order(ByteOrder.nativeOrder())
         output.clear()
         if (frames == 0) { input.position(input.limit()); return output.also { it.limit(0) } }
-        if (eq == null || appliedVersion != version) {
+        val current = eq
+        if (current == null) {
             appliedVersion = version
             eq = ParametricEq(sampleRate, channels, settings)
+        } else if (appliedVersion != version) {
+            // Retune in place: rebuilding would zero the filter memory and click on every slider step.
+            appliedVersion = version
+            current.retune(settings)
         }
         val filter = requireNotNull(eq)
         var done = 0

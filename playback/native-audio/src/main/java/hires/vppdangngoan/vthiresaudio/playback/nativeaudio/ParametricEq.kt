@@ -50,28 +50,64 @@ class BiquadCoefficients(val b0: Double, val b1: Double, val b2: Double, val a1:
 
 /**
  * Cascade of peaking filters over interleaved float samples. Bands that do nothing (under 0.05 dB)
- * or sit too close to Nyquist to be stable are skipped. Not thread-safe: one instance per stream.
+ * are skipped, bands too close to Nyquist to be stable are dropped. Not thread-safe: one instance per stream.
+ *
+ * [retune] changes gains while playing without clearing the filter memory, and the preamp moves to
+ * its new value over about 10 ms, so dragging an equalizer slider does not click.
  */
 class ParametricEq(private val sampleRate: Int, private val channels: Int, settings: EqSettings) {
-    private val filters: List<BiquadCoefficients> = settings.bands
-        .filter { kotlin.math.abs(it.gainDb) >= MIN_GAIN_DB && it.frequencyHz > 10f && it.frequencyHz < sampleRate * MAX_FRACTION_OF_RATE && it.q > 0f }
-        .map { BiquadCoefficients.peaking(it.frequencyHz.toDouble(), it.gainDb.toDouble().coerceIn(-24.0, 24.0), it.q.toDouble(), sampleRate.toDouble()) }
-    private val z1 = Array(filters.size) { DoubleArray(channels) }
-    private val z2 = Array(filters.size) { DoubleArray(channels) }
-    private val preamp = 10.0.pow(settings.preampDb / 20.0)
+    private var bands: List<EqBand> = emptyList()
+    private var filters: Array<BiquadCoefficients?> = emptyArray()
+    private var z1: Array<DoubleArray> = emptyArray()
+    private var z2: Array<DoubleArray> = emptyArray()
+    private var preamp = 1.0
+    private var targetPreamp = 1.0
+    private val rampFrames = (sampleRate / 100).coerceAtLeast(1)
+
+    init {
+        retune(settings)
+        preamp = targetPreamp // the first buffer starts at the right level
+    }
 
     /** True when the settings change nothing, so callers may copy samples unchanged. */
-    val isFlat: Boolean get() = filters.isEmpty()
+    val isFlat: Boolean get() = filters.all { it == null } && preamp == 1.0 && targetPreamp == 1.0
+
+    /** Applies new gains; filter state is kept when the band layout (frequencies and Q) is unchanged. */
+    fun retune(settings: EqSettings) {
+        val usable = settings.bands.filter { it.frequencyHz > 10f && it.frequencyHz < sampleRate * MAX_FRACTION_OF_RATE && it.q > 0f }
+        val sameLayout = usable.size == bands.size && usable.indices.all { usable[it].frequencyHz == bands[it].frequencyHz && usable[it].q == bands[it].q }
+        if (!sameLayout) {
+            z1 = Array(usable.size) { DoubleArray(channels) }
+            z2 = Array(usable.size) { DoubleArray(channels) }
+        }
+        val next = Array(usable.size) { index ->
+            val band = usable[index]
+            if (kotlin.math.abs(band.gainDb) < MIN_GAIN_DB) null
+            else BiquadCoefficients.peaking(band.frequencyHz.toDouble(), band.gainDb.toDouble().coerceIn(-24.0, 24.0), band.q.toDouble(), sampleRate.toDouble())
+        }
+        // A band that stops filtering forgets its memory, so it restarts cleanly when turned up again.
+        next.indices.forEach { if (next[it] == null) { z1[it].fill(0.0); z2[it].fill(0.0) } }
+        bands = usable
+        filters = next
+        // Headroom only for boosts that are actually applied (a dropped band near Nyquist adds none).
+        val boost = usable.filterIndexed { index, _ -> next[index] != null }.maxOfOrNull { it.gainDb.coerceIn(-24f, 24f) }?.coerceAtLeast(0f) ?: 0f
+        targetPreamp = 10.0.pow(-boost / 20.0)
+    }
 
     /** Filters [frames] frames of interleaved [samples] in place, clamping the result to +-1.0. */
     fun process(samples: FloatArray, frames: Int) {
-        if (filters.isEmpty()) return
+        if (isFlat) return
+        val step = (targetPreamp - preamp) / rampFrames
         for (frame in 0 until frames) {
+            if (preamp != targetPreamp) {
+                preamp += step
+                if ((step > 0 && preamp > targetPreamp) || (step < 0 && preamp < targetPreamp) || step == 0.0) preamp = targetPreamp
+            }
             val base = frame * channels
             for (channel in 0 until channels) {
                 var x = samples[base + channel] * preamp
                 for (band in filters.indices) {
-                    val f = filters[band]
+                    val f = filters[band] ?: continue
                     val y = f.b0 * x + z1[band][channel]
                     z1[band][channel] = f.b1 * x - f.a1 * y + z2[band][channel]
                     z2[band][channel] = f.b2 * x - f.a2 * y

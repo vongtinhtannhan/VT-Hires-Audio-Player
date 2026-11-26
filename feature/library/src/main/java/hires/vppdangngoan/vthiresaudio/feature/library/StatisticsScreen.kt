@@ -76,7 +76,7 @@ fun StatisticsScreen(modifier: Modifier = Modifier) {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatBox(Modifier.weight(1f), "Bỏ qua", "${(skipRate * 100).toInt()}%", Icons.Outlined.SkipNext, StatOrange)
+            StatBox(Modifier.weight(1f), "Nghe dở", "${(skipRate * 100).toInt()}%", Icons.Outlined.SkipNext, StatOrange)
             StatBox(Modifier.weight(1f), "Hoàn thành", "${(completionRate * 100).toInt()}%", Icons.Outlined.CheckCircle, StatTeal)
             StatBox(Modifier.weight(1f), "Lượt phát", playCount.toString(), Icons.Outlined.PlayArrow, StatCyan)
         }

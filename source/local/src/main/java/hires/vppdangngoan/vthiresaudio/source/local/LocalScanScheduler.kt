@@ -35,11 +35,13 @@ object LocalScanScheduler {
         }.getOrDefault(false)
     }
 
+    fun uniqueName(sourceId: Long) = "local-scan-$sourceId"
+
     fun schedule(context: Context, source: MusicSourceEntity, ignoredDirectories: Set<String> = emptySet()): UUID {
         val request = OneTimeWorkRequestBuilder<LocalScanWorker>()
             .setInputData(Data.Builder().putString(LocalScanWorker.KEY_TREE_URI, source.rootUri).putLong(LocalScanWorker.KEY_SOURCE_ID, source.id).putStringArray(LocalScanWorker.KEY_IGNORED_DIRS, ignoredDirectories.toTypedArray()).build())
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("local-scan-${source.id}", ExistingWorkPolicy.REPLACE, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(uniqueName(source.id), ExistingWorkPolicy.REPLACE, request)
         return request.id
     }
 }

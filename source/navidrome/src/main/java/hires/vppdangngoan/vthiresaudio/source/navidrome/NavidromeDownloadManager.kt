@@ -7,8 +7,12 @@ import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
 
-class NavidromeDownloadManager internal constructor(private val cacheDirectory: File) {
-    constructor(context: Context) : this(File(context.filesDir, "navidrome-cache"))
+/**
+ * [fileInUse] tells whether the player has a file open; such a file is kept by deletes and cache
+ * clearing, because unlinking it would break the next seek or re-open of the playing song.
+ */
+class NavidromeDownloadManager internal constructor(private val cacheDirectory: File, private val fileInUse: (File) -> Boolean = { false }) {
+    constructor(context: Context, fileInUse: (File) -> Boolean = { false }) : this(File(context.filesDir, "navidrome-cache"), fileInUse)
     data class CachedTrack(val id: String, val title: String, val artist: String?, val album: String?, val cacheKey: String = cacheKeyFor(id))
     private val directory get() = cacheDirectory.also { it.mkdirs() }
 
@@ -37,14 +41,17 @@ class NavidromeDownloadManager internal constructor(private val cacheDirectory: 
     suspend fun downloadArtwork(server: String, username: String, password: String, coverArtId: String): File = withContext(Dispatchers.IO) {
         val target = fileFor(NavidromeIdentity.payload(server, username, coverArtId), "jpg")
         if (target.exists() && target.length() > 0) return@withContext target
-        val temp = File(directory, target.name + ".part")
+        // A unique temporary name: the same cover may be fetched by sync and UI at the same time.
+        val temp = File.createTempFile(target.name, ".part", directory)
         val request = Request.Builder().url(navidromeCoverUrl(server, username, password, coverArtId)).build()
         NavidromeHttp.client.newCall(request).useCancellable { response ->
             check(response.isSuccessful) { "Artwork download failed: HTTP ${response.code}" }
             response.body?.byteStream()?.use { input -> temp.outputStream().use { output -> input.copyTo(output); output.fd.sync() } } ?: error("Empty artwork response")
         }
-        check(temp.exists() && temp.length() > 0) { "Empty artwork response" }
-        check(temp.renameTo(target)) { "Cannot finalize artwork" }
+        try {
+            check(temp.exists() && temp.length() > 0) { "Empty artwork response" }
+            check(temp.renameTo(target) || (target.exists() && target.length() > 0)) { "Cannot finalize artwork" }
+        } finally { temp.delete() }
         target
     }
 
@@ -66,6 +73,7 @@ class NavidromeDownloadManager internal constructor(private val cacheDirectory: 
 
     fun deleteCachedTrack(track: CachedTrack): Boolean {
         require(track.cacheKey.matches(Regex("[a-f0-9]{64}"))) { "Invalid cache key" }
+        if (fileInUse(File(directory, track.cacheKey + ".audio"))) return false
         File(directory, track.cacheKey + ".meta").delete()
         File(directory, track.cacheKey + ".audio.original").delete()
         return File(directory, track.cacheKey + ".audio").delete()
@@ -75,7 +83,15 @@ class NavidromeDownloadManager internal constructor(private val cacheDirectory: 
 
     fun delete(trackId: String): Boolean { fileFor(trackId, "meta").delete(); File(fileFor(trackId, "audio").path + ".original").delete(); return fileFor(trackId, "audio").delete() }
 
-    fun clearCache() { check(directory.deleteRecursively()) { "Cannot clear offline cache" }; check(directory.mkdirs() || directory.isDirectory) }
+    /** Deletes every cached file except a song that is playing (and its sidecars); returns how many were kept. */
+    fun clearCache(): Int {
+        val kept = cachedFiles().filter { it.extension == "audio" && fileInUse(it) }.map { it.nameWithoutExtension }.toSet()
+        cachedFiles().filter { it.name.substringBefore('.') !in kept }.forEach { file ->
+            check(!file.exists() || file.delete()) { "Cannot clear offline cache" }
+        }
+        check(directory.mkdirs() || directory.isDirectory)
+        return kept.size
+    }
 
     private fun fileFor(id: String, extension: String): File {
         return File(directory, "${cacheKeyFor(id.removePrefix("navidrome://"))}.$extension")

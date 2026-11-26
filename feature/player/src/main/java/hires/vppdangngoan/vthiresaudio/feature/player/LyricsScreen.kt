@@ -92,7 +92,8 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
     val current = LyricsParser.currentLine(lines, progress.positionMs)
     val translatedCurrent = LyricsParser.currentLine(translatedLines, progress.positionMs)
     fun findOnline() {
-        scope.launchLibraryMutation {
+        // A lookup only reads; it must not hold the library write gate while on the network.
+        scope.launch {
             onlineStatus = "Searching..."
             val lookup = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 LyricsProviders.chain(context).find(LyricsRequest(currentUri, snapshot.currentTitle.orEmpty(), snapshot.currentArtist, progress.durationMs.takeIf { it > 0 }?.div(1000L)?.toInt()))
@@ -110,13 +111,13 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
     fun translateNow() {
         val requestedSource = source
         val requestedLanguage = language
-        scope.launchLibraryMutation {
+        scope.launch {
             translateStatus = "Downloading offline model and translating..."
             val result = OfflineLyricsTranslator().translateLrc(requestedSource, detectLyricsLanguage(requestedSource), requestedLanguage)
             result.onSuccess {
                 translation = it
                 currentUri?.let { uri ->
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.writeUnlessMaintaining { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         val database = MusicDatabaseProvider.get(context)
                         database.trackDao().findByUri(uri)?.let { track ->
                             database.lyricsTranslationDao().upsert(
@@ -128,7 +129,7 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
                                 )
                             )
                         }
-                    }
+                    } }
                 }
                 translateStatus = "Translated and saved automatically for offline use."
             }

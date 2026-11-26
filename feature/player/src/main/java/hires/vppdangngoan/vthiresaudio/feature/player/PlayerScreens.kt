@@ -400,11 +400,12 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
     val nowPlayingViewModel: NowPlayingViewModel = viewModel()
     var lyricsStatus by nowPlayingViewModel.lyricsStatus
     LaunchedEffect(lyricsStatus) {
-        // Keep progress visible while a lookup/translation is still running.
+        // Keep progress visible while a lookup/translation is still running (busy messages end in "...",
+        // in both languages).
         // Completed and failed states are only transient feedback.
-        if (lyricsStatus.startsWith("Đang")) {
+        if (lyricsStatus.endsWith("...")) {
             delay(15_000L)
-            if (lyricsStatus.startsWith("Đang")) lyricsStatus = "Không thể hoàn tất tác vụ lyric (quá thời gian)"
+            if (lyricsStatus.endsWith("...")) lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Không thể hoàn tất tác vụ lyric (quá thời gian)", "Lyrics task timed out")
         } else if (lyricsStatus.isNotBlank()) {
             delay(3_000L)
             lyricsStatus = ""
@@ -420,11 +421,11 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         val translationTrack = track ?: return
         val sourceLyrics = savedLyricsOverride ?: lyrics ?: loadedLyrics
         if (sourceLyrics.isNullOrBlank()) {
-            lyricsStatus = "Chưa có lyric để dịch"
+            lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Chưa có lyric để dịch", "No lyrics to translate")
             return
         }
-        scope.launchLibraryMutation {
-            lyricsStatus = "Đang ép dịch lại lyric..."
+        scope.launch {
+            lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đang ép dịch lại lyric...", "Re-translating lyrics...")
             val sourceLanguage = detectLyricsLanguage(sourceLyrics)
             val destinationLanguage = if (sourceLanguage == "vi") "en" else translationLanguage
             val translated = OfflineLyricsTranslator().translateLrc(sourceLyrics, sourceLanguage, destinationLanguage)
@@ -433,11 +434,11 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
                     forcedTranslation = value
                     generatedTranslation = value
                 }
-                withContext(Dispatchers.IO) {
+                hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.writeUnlessMaintaining { withContext(Dispatchers.IO) {
                     database.lyricsTranslationDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsTranslationEntity(translationTrack.id, destinationLanguage, value, System.currentTimeMillis()))
-                }
-                lyricsStatus = "Đã ép dịch lại và lưu lyric"
-            }.onFailure { error -> lyricsStatus = "Không thể ép dịch lyric: ${error.message ?: "lỗi không xác định"}" }
+                } }
+                lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đã ép dịch lại và lưu lyric", "Lyrics re-translated and saved")
+            }.onFailure { error -> lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Không thể ép dịch lyric: ${error.message ?: "lỗi không xác định"}", "Could not re-translate lyrics: ${error.message ?: "unknown error"}") }
         }
     }
     val coverPicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -455,50 +456,49 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
                 }
                 if (controller.snapshot.value.currentUri == coverTrack.uri) refreshedArtwork = id
                 showCoverEditor = false
-            }.onFailure { lyricsStatus = "Không thể cập nhật cover: ${it.message ?: "lỗi không xác định"}" }
+            }.onFailure { lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Không thể cập nhật cover: ${it.message ?: "lỗi không xác định"}", "Could not update the cover: ${it.message ?: "unknown error"}") }
         }
     }
     val lyricRetryPrefs = remember(context) { context.getSharedPreferences("lyrics_retry_cache", android.content.Context.MODE_PRIVATE) }
     LaunchedEffect(track?.id, lyrics, translation, translationEnabled, translationLanguage) {
-        hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.write {
+        // Network lookup and translation run without the library write gate; only the saves take it.
         val retryKey = "lookup_${track?.id ?: snapshot.currentUri.hashCode()}"
         val now = System.currentTimeMillis()
         val lookupAllowed = now - lyricRetryPrefs.getLong(retryKey, 0L) >= LYRICS_LOOKUP_RETRY_MS
         if (lookupAllowed && lyrics.isNullOrBlank() && loadedLyrics.isNullOrBlank() && !snapshot.currentTitle.isNullOrBlank()) {
-            lyricsStatus = "Đang tìm lyric..."
+            lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đang tìm lyric...", "Searching for lyrics...")
             val result = withTimeoutOrNull(12_000L) {
                 withContext(Dispatchers.IO) { LyricsProviders.chain(context).find(LyricsRequest(snapshot.currentUri, snapshot.currentTitle.orEmpty(), snapshot.currentArtist, controller.progress.value.durationMs.takeIf { it > 0 }?.div(1000L)?.toInt()))?.result }
             }
             val content = result?.syncedLyrics ?: result?.plainLyrics
             if (!content.isNullOrBlank()) {
                 loadedLyrics = content
-                track?.let { current -> withContext(Dispatchers.IO) { val id = database.lyricsDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = current.uri, content = content, updatedAt = System.currentTimeMillis())); database.trackDao().setLyricsId(current.id, id) } }
+                track?.let { current -> hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.writeUnlessMaintaining { withContext(Dispatchers.IO) { val id = database.lyricsDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = current.uri, content = content, updatedAt = System.currentTimeMillis())); database.trackDao().setLyricsId(current.id, id) } } }
                 lyricRetryPrefs.edit().remove(retryKey).apply()
-                lyricsStatus = "Đã tìm thấy lyric và lưu thành công"
+                lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đã tìm thấy lyric và lưu thành công", "Lyrics found and saved")
             } else {
                 lyricRetryPrefs.edit().putLong(retryKey, now).apply()
-                lyricsStatus = "Không tìm thấy lyric"
+                lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Không tìm thấy lyric", "No lyrics found")
             }
         }
         val sourceLyrics = lyrics ?: loadedLyrics
         val translationRetryKey = "translation_${track?.id}_${translationLanguage}"
         val translationAllowed = now - lyricRetryPrefs.getLong(translationRetryKey, 0L) >= TRANSLATION_RETRY_MS
         if (translationAllowed && translationEnabled && !sourceLyrics.isNullOrBlank() && translation.isNullOrBlank() && generatedTranslation.isNullOrBlank()) {
-            lyricsStatus = "Đang dịch lyric..."
+            lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đang dịch lyric...", "Translating lyrics...")
             val sourceLanguage = detectLyricsLanguage(sourceLyrics)
             val destinationLanguage = if (sourceLanguage == "vi") "en" else translationLanguage
             OfflineLyricsTranslator().translateLrc(sourceLyrics, sourceLanguage, destinationLanguage).onSuccess { translated ->
                 generatedTranslation = translated
-                withContext(Dispatchers.IO) {
+                hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.writeUnlessMaintaining { withContext(Dispatchers.IO) {
                     track?.let { database.lyricsTranslationDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsTranslationEntity(it.id, destinationLanguage, translated, System.currentTimeMillis())) }
-                }
+                } }
                 lyricRetryPrefs.edit().remove(translationRetryKey).apply()
-                lyricsStatus = "Đã dịch và lưu lyric"
+                lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đã dịch và lưu lyric", "Lyrics translated and saved")
             }.onFailure {
                 lyricRetryPrefs.edit().putLong(translationRetryKey, now).apply()
-                lyricsStatus = "Chưa thể dịch lyric"
+                lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Chưa thể dịch lyric", "Could not translate lyrics yet")
             }
-        }
         }
     }
     val effectiveLyrics = savedLyricsOverride ?: lyrics ?: loadedLyrics
@@ -511,7 +511,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
     val progressState = controller.progress.collectAsStateWithLifecycle()
     val lrcLines = remember(effectiveLyrics) { effectiveLyrics?.let { parseLrc(it) } ?: emptyList() }
     val translatedLines = remember(effectiveTranslation) { effectiveTranslation?.let { parseLrc(it) } ?: emptyList() }
-    val translationPlainLines = remember(effectiveTranslation) { effectiveTranslation?.lines()?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList() }
+    val translationPlainLines = remember(effectiveTranslation) { effectiveTranslation?.lines()?.map { it.trim() }?.filter { it.isNotBlank() && !LyricsParser.isIdTag(it) } ?: emptyList() }
     val activeIndex by remember(lrcLines, progressState) {
         androidx.compose.runtime.derivedStateOf {
             val idx = lrcLines.indexOfLast { it.timeMs <= progressState.value.positionMs }
@@ -974,7 +974,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
                         }
                         loadedLyrics = shifted
                         savedLyricsOverride = shifted
-                        lyricsStatus = "Đã đồng bộ và lưu lyric"
+                        lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đã đồng bộ và lưu lyric", "Lyrics synced and saved")
                     }
                     showLyricSync = false
                 }
@@ -993,11 +993,11 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         AlertDialog(onDismissRequest = { showManualLyrics = false }, title = { Text("Tìm lyric thủ công") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(manualQuery, { manualQuery = it }, label = { Text("Nghệ sĩ - Tên bài hát") }, singleLine = true)
-                Button(onClick = { scope.launchLibraryMutation { manualSearching = true; try { manualResult = null; lyricsStatus = "Đang tìm lyric thủ công..."; val parts = manualQuery.split(" - ", limit = 2); val artist = parts.getOrNull(0)?.trim()?.takeIf { parts.size > 1 && it.isNotBlank() }; val title = (if (parts.size > 1) parts[1] else parts[0]).trim(); manualResult = withContext(Dispatchers.IO) { LyricsProviders.chain(context).find(LyricsRequest(null, title, artist))?.result }; lyricsStatus = if (manualResult == null) "Không tìm thấy lyric. Hãy nhập theo dạng Nghệ sĩ - Tên bài hát." else "Đã tìm thấy lyric, hãy chọn để lưu" } finally { manualSearching = false } } }, enabled = manualQuery.isNotBlank() && !manualSearching) { Text(if (manualSearching) "Đang tìm..." else "Tìm kiếm") }
+                Button(onClick = { scope.launch { manualSearching = true; try { manualResult = null; lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đang tìm lyric thủ công...", "Searching for lyrics..."); val parts = manualQuery.split(" - ", limit = 2); val artist = parts.getOrNull(0)?.trim()?.takeIf { parts.size > 1 && it.isNotBlank() }; val title = (if (parts.size > 1) parts[1] else parts[0]).trim(); manualResult = withContext(Dispatchers.IO) { LyricsProviders.chain(context).find(LyricsRequest(null, title, artist))?.result }; lyricsStatus = if (manualResult == null) hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Không tìm thấy lyric. Hãy nhập theo dạng Nghệ sĩ - Tên bài hát.", "No lyrics found. Try the form Artist - Title.") else hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đã tìm thấy lyric, hãy chọn để lưu", "Lyrics found, choose them to save") } finally { manualSearching = false } } }, enabled = manualQuery.isNotBlank() && !manualSearching) { Text(if (manualSearching) "Đang tìm..." else "Tìm kiếm") }
                 manualResult?.let { result ->
                     Text(if (!result.syncedLyrics.isNullOrBlank()) "Đã tìm thấy lyric đồng bộ (LRC)" else "Đã tìm thấy lyric thường")
                     Text((result.syncedLyrics ?: result.plainLyrics).orEmpty().take(700), maxLines = 10, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { scope.launchLibraryMutation { val content = result.syncedLyrics ?: result.plainLyrics.orEmpty(); if (content.isBlank()) { lyricsStatus = "Lyric rỗng, không thể lưu" } else { loadedLyrics = content; withContext(Dispatchers.IO) { snapshot.currentUri?.let { uri -> database.trackDao().findByUri(uri)?.let { current -> val id = database.lyricsDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = uri, content = content, updatedAt = System.currentTimeMillis())); database.trackDao().setLyricsId(current.id, id) } } }; lyricsStatus = "Đã tải lyric thủ công"; showManualLyrics = false } } }) { Text("Chọn và tải về") }
+                    Button(onClick = { scope.launchLibraryMutation { val content = result.syncedLyrics ?: result.plainLyrics.orEmpty(); if (content.isBlank()) { lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Lyric rỗng, không thể lưu", "Lyrics are empty, nothing to save") } else { loadedLyrics = content; withContext(Dispatchers.IO) { snapshot.currentUri?.let { uri -> database.trackDao().findByUri(uri)?.let { current -> val id = database.lyricsDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity(uri = uri, content = content, updatedAt = System.currentTimeMillis())); database.trackDao().setLyricsId(current.id, id) } } }; lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đã tải lyric thủ công", "Lyrics saved"); showManualLyrics = false } } }) { Text("Chọn và tải về") }
                 }
             }
         }, confirmButton = { TextButton(onClick = { showManualLyrics = false }) { Text("Đóng") } })

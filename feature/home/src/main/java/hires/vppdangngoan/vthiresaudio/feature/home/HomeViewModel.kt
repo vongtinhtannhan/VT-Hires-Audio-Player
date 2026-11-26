@@ -70,7 +70,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
             _categoryStats.value = list
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog.record(getApplication(), "home-stats", e)
         }
     }
 

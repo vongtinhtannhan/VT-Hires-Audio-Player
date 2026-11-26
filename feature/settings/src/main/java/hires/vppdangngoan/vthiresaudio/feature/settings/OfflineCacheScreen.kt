@@ -44,7 +44,7 @@ private enum class DeleteGroup { OFFLINE, SMART, TEMPORARY, ARTWORK, LYRICS, TRA
 fun OfflineCacheScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val db = remember { MusicDatabaseProvider.get(context) }
-    val manager = remember { NavidromeDownloadManager(context) }
+    val manager = remember { NavidromeDownloadManager(context, hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackCacheFiles::inUse) }
     val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
@@ -146,7 +146,7 @@ fun OfflineCacheScreen(modifier: Modifier = Modifier) {
                         scope.launch {
                             working = true
                             try {
-                                withContext(Dispatchers.IO) { check(manager.deleteCachedTrack(track)) { "Cannot delete offline file" } }
+                                withContext(Dispatchers.IO) { check(manager.deleteCachedTrack(track)) { "Bài đang phát hoặc không xoá được file" } }
                                 refresh++
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (error: Exception) { status = "Xóa thất bại: ${error.message}" }

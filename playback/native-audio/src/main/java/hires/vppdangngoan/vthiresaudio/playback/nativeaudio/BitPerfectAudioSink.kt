@@ -95,7 +95,8 @@ internal class BitPerfectAudioSink(
         }
         val current = format ?: return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         if (routeOrMixerInvalid) return failWrite("Route hoặc mixer BIT_PERFECT đã thay đổi", current)
-        if (focusBlocked) return failWrite("Strict tạm dừng do audio focus yêu cầu thay đổi gain", current)
+        // Ducked by audio focus: hold the samples (the track is paused) until gain returns to unity.
+        if (focusBlocked) return false
         if (!strict()) return failWrite("Chế độ đầu ra đã đổi; cần khởi tạo lại stream", current)
         UsbPcmPolicy.sourceMismatch(sourceFormat(), current)?.let { return failWrite(it, current) }
         if (Build.VERSION.SDK_INT < 34) return failWrite("Không có API BIT_PERFECT", current)
@@ -241,9 +242,13 @@ internal class BitPerfectAudioSink(
     override fun setVolume(volume: Float) {
         if (format == null) super.setVolume(volume)
         else if (volume != 1f) {
+            // Strict never scales samples: a duck pauses output instead, and the next unity volume resumes it.
             focusBlocked = true
             track?.pause()
-            publish(UsbPcmState(UsbPcmVerdict.BLOCKED, "Strict tạm dừng do audio focus yêu cầu thay đổi gain"))
+            publish(UsbPcmState(UsbPcmVerdict.UNKNOWN, "Strict tạm dừng trong lúc audio focus giảm âm lượng; sẽ phát tiếp khi hết"))
+        } else if (focusBlocked) {
+            focusBlocked = false
+            if (playing && submittedFrames > 0) track?.play()
         }
     }
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {

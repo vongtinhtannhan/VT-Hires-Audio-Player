@@ -22,10 +22,10 @@ interface PlaybackHistoryDao {
     @Query("SELECT tracks.title AS title, COUNT(playback_history.id) AS count FROM playback_history INNER JOIN tracks ON tracks.id = playback_history.trackId GROUP BY tracks.id ORDER BY count DESC LIMIT 10")
     fun observeTopTracks(): Flow<List<TopTrack>>
 
-    @Query("SELECT strftime('%Y-%m-%d', playedAt / 1000, 'unixepoch') AS day, COUNT(*) AS plays, COALESCE(SUM(positionMs), 0) AS durationMs FROM playback_history GROUP BY day ORDER BY day DESC LIMIT 30")
+    @Query("SELECT strftime('%Y-%m-%d', playedAt / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS plays, COALESCE(SUM(positionMs), 0) AS durationMs FROM playback_history GROUP BY day ORDER BY day DESC LIMIT 30")
     fun observeDailyListening(): Flow<List<DailyListening>>
 
-    @Query("SELECT strftime('%Y-%m-%d', playedAt / 1000, 'unixepoch') AS day, COUNT(*) AS plays, COALESCE(SUM(positionMs), 0) AS durationMs FROM playback_history WHERE playedAt >= :sinceMs GROUP BY day ORDER BY day DESC")
+    @Query("SELECT strftime('%Y-%m-%d', playedAt / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS plays, COALESCE(SUM(positionMs), 0) AS durationMs FROM playback_history WHERE playedAt >= :sinceMs GROUP BY day ORDER BY day DESC")
     fun observeDailyListeningSince(sinceMs: Long): Flow<List<DailyListening>>
 
     @Query("""
@@ -42,6 +42,10 @@ interface PlaybackHistoryDao {
     @Query("SELECT outputDevice AS device, COUNT(*) AS count FROM playback_history WHERE outputDevice IS NOT NULL GROUP BY outputDevice ORDER BY count DESC LIMIT 5")
     fun observeTopOutputDevices(): Flow<List<OutputDeviceCount>>
 
+    /**
+     * Share of recorded plays stopped before half the song. A play is recorded only after 30 s (or half
+     * a short song), so quick skips are not in this figure: it is "left unfinished", not a skip rate.
+     */
     @Query("SELECT CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE CAST(SUM(CASE WHEN playback_history.positionMs < tracks.durationMs * 0.5 THEN 1 ELSE 0 END) AS REAL) / COUNT(*) END FROM playback_history INNER JOIN tracks ON tracks.id = playback_history.trackId WHERE tracks.durationMs IS NOT NULL")
     fun observeSkipRate(): Flow<Double>
 

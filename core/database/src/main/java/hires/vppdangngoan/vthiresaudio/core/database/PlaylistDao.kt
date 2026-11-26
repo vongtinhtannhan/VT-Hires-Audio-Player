@@ -67,9 +67,18 @@ interface PlaylistDao {
     @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun nextPosition(playlistId: Long): Int
 
+    @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun containsTrack(playlistId: Long, trackId: Long): Int
+
+    /**
+     * A playlist holds each song once (primary key playlistId + trackId). Adding a song that is already
+     * there keeps its place instead of silently moving it to the end. Returns false in that case.
+     */
     @Transaction
-    suspend fun appendTrack(playlistId: Long, trackId: Long) {
+    suspend fun appendTrack(playlistId: Long, trackId: Long): Boolean {
+        if (containsTrack(playlistId, trackId) > 0) return false
         addTrack(PlaylistTrackEntity(playlistId, trackId, nextPosition(playlistId)))
+        return true
     }
 
     /** Visible tracks as lightweight references, for matching imported playlists. */

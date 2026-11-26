@@ -338,6 +338,74 @@ interface TrackDao {
     @Query("DELETE FROM tracks WHERE sourceId = :sourceId AND uri NOT IN (SELECT uri FROM scan_seen WHERE sourceId = :sourceId AND generation = :generation)")
     suspend fun deleteNotSeen(sourceId: Long, generation: Long)
 
+    @Query("SELECT * FROM tracks WHERE sourceId = :sourceId AND uri NOT IN (SELECT uri FROM scan_seen WHERE sourceId = :sourceId AND generation = :generation)")
+    suspend fun notSeenTracks(sourceId: Long, generation: Long): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE sourceId = :sourceId AND scanGeneration = :generation")
+    suspend fun tracksOfGeneration(sourceId: Long, generation: Long): List<TrackEntity>
+
+    @Query("UPDATE playback_history SET trackId = :newId WHERE trackId = :oldId")
+    suspend fun moveHistory(oldId: Long, newId: Long)
+
+    @Query("UPDATE OR REPLACE playlist_tracks SET trackId = :newId WHERE trackId = :oldId")
+    suspend fun movePlaylistLinks(oldId: Long, newId: Long)
+
+    @Query("UPDATE OR REPLACE lyrics_translations SET trackId = :newId WHERE trackId = :oldId")
+    suspend fun moveTranslations(oldId: Long, newId: Long)
+
+    /**
+     * A renamed or moved file gets a new URI, so a rescan would otherwise delete its row and, with it,
+     * the listening history, playlist membership, favourite and play count. Before [deleteNotSeen],
+     * pair each track that disappeared with one that appeared in this scan when they are clearly the same
+     * file (same size, same folded title, duration within 2 s, and the pairing is unique both ways), and
+     * move the user data to the new row. [knownUris] are the source's URIs before the scan started.
+     * Returns the number of tracks relinked.
+     */
+    @Transaction
+    suspend fun relinkMovedTracks(sourceId: Long, generation: Long, knownUris: Set<String>): Int {
+        val appeared = tracksOfGeneration(sourceId, generation).filter { it.uri !in knownUris }
+        if (appeared.isEmpty()) return 0
+        val appearedIds = appeared.mapTo(HashSet()) { it.id }
+        // Only rows that existed before this scan can have moved.
+        val vanished = notSeenTracks(sourceId, generation).filter { it.id !in appearedIds && it.uri in knownUris }
+        if (vanished.isEmpty()) return 0
+        fun key(track: TrackEntity): Pair<Long, String>? {
+            val size = track.fileSize?.takeIf { it > 0 } ?: return null
+            return size to hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(track.title)
+        }
+        fun sameDuration(a: TrackEntity, b: TrackEntity) = a.durationMs == null || b.durationMs == null ||
+            kotlin.math.abs(a.durationMs - b.durationMs) <= 2_000L
+        val appearedByKey = appeared.groupBy(::key)
+        val vanishedByKey = vanished.groupBy(::key)
+        val rules = exclusionRules(listOf(sourceId))
+        var relinked = 0
+        for (old in vanished) {
+            val k = key(old) ?: continue
+            val targets = appearedByKey[k].orEmpty().filter { sameDuration(old, it) }
+            val rivals = vanishedByKey[k].orEmpty().filter { targets.singleOrNull()?.let { t -> sameDuration(it, t) } == true }
+            val target = targets.singleOrNull()?.takeIf { rivals.size == 1 } ?: continue
+            moveHistory(old.id, target.id)
+            movePlaylistLinks(old.id, target.id)
+            moveTranslations(old.id, target.id)
+            val hiddenByRule = rules.any { it.kind == "track" && it.key == old.uri }
+            if (hiddenByRule) migrateExclusionUri(sourceId, old.uri, target.uri)
+            val edited = if (old.metadataEdited) target.copy(
+                title = old.title, albumArtist = old.albumArtist, genre = old.genre, year = old.year,
+                trackNumber = old.trackNumber, discNumber = old.discNumber, artistId = old.artistId,
+                artistName = old.artistName, albumId = old.albumId, metadataEdited = true,
+            ) else target
+            insertTrackRow(edited.copy(
+                dateAdded = old.dateAdded, playCount = old.playCount + target.playCount,
+                lastPlayedAt = listOfNotNull(old.lastPlayedAt, target.lastPlayedAt).maxOrNull(),
+                isFavorite = old.isFavorite || target.isFavorite, favoriteAt = old.favoriteAt ?: target.favoriteAt,
+                lyricsId = target.lyricsId ?: old.lyricsId, artworkId = target.artworkId ?: old.artworkId,
+                isExcluded = target.isExcluded || hiddenByRule,
+            ).withSortKeys())
+            relinked++
+        }
+        return relinked
+    }
+
     @Query("SELECT * FROM albums WHERE id = :id LIMIT 1")
     suspend fun findAlbumById(id: Long): AlbumEntity?
     @Query("SELECT * FROM artists WHERE id = :id LIMIT 1")

@@ -108,6 +108,8 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
             if (hires.vppdangngoan.vthiresaudio.core.database.isSuspiciousEmptyScan(scanResult.scanned, database.musicSourceDao().countTracks(sourceId))) {
                 return@runCatching Result.failure(androidx.work.workDataOf(KEY_ERROR to hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(applicationContext, "Nguồn không trả về bài hát nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý.", "The source returned no songs; the existing library was kept. Remove the source if this is intended.")))
             }
+            val relinked = database.trackDao().relinkMovedTracks(sourceId, generation, known.keys)
+            if (relinked > 0) DiagnosticLog.record(applicationContext, "local-scan", "$relinked moved/renamed files kept their history and playlists")
             database.trackDao().deleteNotSeen(sourceId, generation)
             database.trackDao().clearSeen(sourceId)
             hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.afterWrites {

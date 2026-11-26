@@ -26,7 +26,14 @@ internal object WebDavPlaybackClients {
 
     fun client(context: Context, url: HttpUrl): OkHttpClient {
         val pin = if (url.isHttps) WebDavTls.pinFor(context, url.host, url.port) else null
-        return clients.getOrPut("${url.scheme}://${url.host}:${url.port}|$pin") {
+        val origin = "${url.scheme}://${url.host}:${url.port}|"
+        val key = origin + pin
+        clients[key]?.let { return it }
+        // A changed pin replaces the origin's client; the old one would never be used again.
+        clients.keys.filter { it.startsWith(origin) && it != key }.forEach { stale ->
+            clients.remove(stale)?.let { old -> old.dispatcher.executorService.shutdown(); old.connectionPool.evictAll() }
+        }
+        return clients.getOrPut(key) {
             WebDavTls.hardened(
                 url, pin,
                 OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS),
