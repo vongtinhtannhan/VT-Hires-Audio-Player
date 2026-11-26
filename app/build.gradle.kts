@@ -1,3 +1,14 @@
+import java.util.Properties
+
+// Release signing comes from keystore.properties in the project root (never committed):
+//   storeFile=C:/Users/<you>/.android/vthires-release.jks
+//   keyAlias=vthires
+//   storePassword=...   (or the environment variable VT_KEYSTORE_PASSWORD)
+// Without it the release build stays unsigned.
+val releaseKeystore: Properties? = rootProject.file("keystore.properties")
+    .takeIf { it.isFile }
+    ?.let { file -> Properties().apply { file.inputStream().use { load(it) } } }
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -26,6 +37,19 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore.getProperty("storeFile"))
+                keyAlias = releaseKeystore.getProperty("keyAlias")
+                storePassword = releaseKeystore.getProperty("storePassword")
+                    ?: System.getenv("VT_KEYSTORE_PASSWORD")
+                // A PKCS12 keystore uses the store password for the key as well.
+                keyPassword = releaseKeystore.getProperty("keyPassword") ?: storePassword
+            }
+        }
+    }
+
     testBuildType = providers.gradleProperty("deviceTestBuildType").getOrElse("debug")
     buildTypes {
         create("validation") {
@@ -43,12 +67,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Không ký release bằng key debug; cấu hình keystore phát hành riêng.
-            // Ví dụ cấu hình signingConfigs.release:
-            //   signingConfigs { create("release") {
-            //     storeFile = file(System.getenv("KEYSTORE_PATH") ?: "release.keystore")
-            //     ... } }
-            // Sau đó gán signingConfig cho bản release.
+            // Không ký release bằng key debug; key phát hành khai báo trong keystore.properties.
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         create("benchmark") {
             // Exercise release optimizations on a local device while retaining
