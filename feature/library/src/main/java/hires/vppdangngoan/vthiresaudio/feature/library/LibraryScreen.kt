@@ -134,19 +134,29 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     // so the track list gets nearly the whole screen.
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotEmpty()) }
     var showFilters by remember { mutableStateOf(false) }
-    val filtersActive = source != "all" || quality != "all"
-    val playAll: () -> Unit = { playFiltered() }
+    val filtersActive = quality != "all"
+    // An album is played in disc/track order, so a shuffle mode left on would scramble it.
+    val playAll: () -> Unit = {
+        val filter = displayedFilter
+        player.setShuffleEnabled(false)
+        player.playPreparedQueue {
+            val tracks = viewModel.randomAlbumTracks(filter)
+            val queue = buildPlaybackQueue(context, tracks.map { it.asDomain() }, 0)
+            queue.items to queue.startIndex
+        }
+    }
     val shuffleAll: () -> Unit = { playFiltered(shuffle = true) }
-    val summary = libraryFilterSummary(vietnamese, songCount, source, quality)
+    val summary = libraryFilterSummary(vietnamese, songCount, quality)
+    val selectSource: (String) -> Unit = { viewModel.source.value = it }
     val closeSearch: () -> Unit = { viewModel.query.value = ""; searchOpen = false }
-    if (showFilters) LibraryFilterSheet(vietnamese, source, quality, onSource = { viewModel.source.value = it }, onQuality = { viewModel.quality.value = it }, onDismiss = { showFilters = false })
+    if (showFilters) LibraryFilterSheet(vietnamese, quality, onQuality = { viewModel.quality.value = it }, onDismiss = { showFilters = false })
 
     Column(modifier.fillMaxSize()) {
         val labels = if (vietnamese) listOf("Bài hát", "Playlist", "Thư mục", "Nghệ sĩ", "Album", "Thể loại", "Năm") else listOf("Songs", "Playlists", "Folders", "Artists", "Albums", "Genres", "Years")
 
         if (isLandscape) {
             Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                LibraryTitle(vietnamese, summary, compact = true)
+                LibraryTitle(vietnamese, source, summary, compact = true, onSource = selectSource)
                 if (searchOpen) {
                     SearchField(query, { viewModel.query.value = it }, vietnamese, Modifier.weight(1f), compact = true, autoFocus = true, onClose = closeSearch)
                 } else {
@@ -155,8 +165,8 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
                     }
                 }
                 if (LibraryTab.entries[tab] == LibraryTab.SONGS && !searchOpen) {
-                    IconButton(playAll, enabled = songCount > 0) { Icon(Icons.Default.PlayArrow, if (vietnamese) "Phát tất cả" else "Play all", tint = LibraryAccent) }
-                    IconButton(shuffleAll, enabled = songCount > 0) { Icon(Icons.Default.Shuffle, if (vietnamese) "Trộn bài" else "Shuffle", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    IconButton(playAll, enabled = songCount > 0) { Icon(Icons.Default.Album, if (vietnamese) "Phát album ngẫu nhiên" else "Play a random album", tint = LibraryAccent) }
+                    IconButton(shuffleAll, enabled = songCount > 0) { Icon(Icons.Default.Shuffle, if (vietnamese) "Trộn 688 bài ngẫu nhiên" else "Shuffle 688 random songs", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 LibraryActions(vietnamese, searchOpen, filtersActive, onSearch = { if (searchOpen) closeSearch() else searchOpen = true }, onFilters = { showFilters = true }, nav = navController, openPlaylists = { tab = LibraryTab.PLAYLISTS.ordinal }, onExclusions = { exclusionsOpen = true })
             }
@@ -198,7 +208,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                LibraryTitle(vietnamese, summary, compact = false, modifier = Modifier.weight(1f))
+                LibraryTitle(vietnamese, source, summary, compact = false, onSource = selectSource, modifier = Modifier.weight(1f))
                 LibraryActions(vietnamese, searchOpen, filtersActive, onSearch = { if (searchOpen) closeSearch() else searchOpen = true }, onFilters = { showFilters = true }, nav = navController, openPlaylists = { tab = LibraryTab.PLAYLISTS.ordinal }, onExclusions = { exclusionsOpen = true })
             }
             androidx.compose.animation.AnimatedVisibility(searchOpen) {
@@ -246,11 +256,45 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     }
 }
 
-@Composable private fun LibraryTitle(vi: Boolean, summary: String, compact: Boolean, modifier: Modifier = Modifier) {
+private val LibrarySources = listOf("all", "local", "navidrome", "smb")
+
+/** The title doubles as the source switch: "Library" (all), On device, Navidrome or SMB. */
+@Composable private fun LibraryTitle(vi: Boolean, source: String, summary: String, compact: Boolean, onSource: (String) -> Unit, modifier: Modifier = Modifier) {
+    var menu by remember { mutableStateOf(false) }
+    val title = if (source == "all") (if (vi) "Thư viện" else "Library") else sourceLabel(vi, source)
+    val switchLabel = if (vi) "Đổi nguồn thư viện" else "Change library source"
     Column(modifier.padding(end = 8.dp)) {
-        Text(if (vi) "Thư viện" else "Library", style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
+        Box {
+            Row(
+                Modifier.clip(RoundedCornerShape(12.dp))
+                    .clickable(onClickLabel = switchLabel) { menu = true }
+                    .padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, color = if (source == "all") MaterialTheme.colorScheme.onBackground else LibraryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DropdownMenu(menu, { menu = false }) {
+                LibrarySources.forEach { key ->
+                    val label = if (key == "all") (if (vi) "Thư viện (Tất cả)" else "Library (All)") else sourceLabel(vi, key)
+                    DropdownMenuItem(
+                        text = { Text(label, fontWeight = if (key == source) FontWeight.Bold else FontWeight.Normal, color = if (key == source) LibraryAccent else MaterialTheme.colorScheme.onSurface) },
+                        onClick = { menu = false; onSource(key) },
+                        leadingIcon = { Icon(sourceIcon(key), null, tint = if (key == source) LibraryAccent else MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingIcon = { if (key == source) Icon(Icons.Default.Check, null, tint = LibraryAccent) },
+                    )
+                }
+            }
+        }
         Text(summary, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+private fun sourceIcon(key: String): ImageVector = when (key) {
+    "local" -> Icons.Default.PhoneAndroid
+    "navidrome" -> Icons.Default.Cloud
+    "smb" -> Icons.Default.Dns
+    else -> Icons.Default.LibraryMusic
 }
 
 /** Search toggle, filter (dot when active) and an overflow menu for rarely used actions. */
@@ -273,9 +317,8 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     }
 }
 
-private fun libraryFilterSummary(vi: Boolean, count: Int, source: String, quality: String): String {
+private fun libraryFilterSummary(vi: Boolean, count: Int, quality: String): String {
     val parts = mutableListOf(if (vi) "$count bài hát" else "$count songs")
-    if (source != "all") parts += sourceLabel(vi, source)
     if (quality != "all") parts += qualityLabel(vi, quality)
     return parts.joinToString(" · ")
 }
@@ -297,16 +340,14 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun LibraryFilterSheet(vi: Boolean, source: String, quality: String, onSource: (String) -> Unit, onQuality: (String) -> Unit, onDismiss: () -> Unit) {
+@Composable private fun LibraryFilterSheet(vi: Boolean, quality: String, onQuality: (String) -> Unit, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (vi) "Bộ lọc" else "Filters", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                if (source != "all" || quality != "all") TextButton({ onSource("all"); onQuality("all") }) { Text(if (vi) "Đặt lại" else "Reset") }
+                Text(if (vi) "Phân loại nhạc" else "Music type", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                if (quality != "all") TextButton({ onQuality("all") }) { Text(if (vi) "Đặt lại" else "Reset") }
             }
-            Text(if (vi) "NGUỒN" else "SOURCE", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FilterOptionRow(listOf("all", "local", "navidrome", "smb").map { it to sourceLabel(vi, it) }, source, onSource)
-            Text(if (vi) "CHẤT LƯỢNG" else "QUALITY", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            Text(if (vi) "CHẤT LƯỢNG" else "QUALITY", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             FilterOptionRow(listOf("all", "hires", "lossless", "lossy").map { it to qualityLabel(vi, it) }, quality, onQuality)
         }
     }
@@ -591,7 +632,7 @@ private fun AlphabetSongsList(
                 ) {
                     item {
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ActionButton(Icons.Default.PlayArrow, if (vi) "Phát tất cả" else "Play all", songs.itemCount > 0, Modifier.weight(1f), onPlayAll)
+                            ActionButton(Icons.Default.Album, if (vi) "Album ngẫu nhiên" else "Random album", songs.itemCount > 0, Modifier.weight(1f), onPlayAll)
                             ActionButton(Icons.Default.Shuffle, if (vi) "Trộn bài" else "Shuffle", songs.itemCount > 0, Modifier.weight(1f), onShuffle)
                         }
                     }

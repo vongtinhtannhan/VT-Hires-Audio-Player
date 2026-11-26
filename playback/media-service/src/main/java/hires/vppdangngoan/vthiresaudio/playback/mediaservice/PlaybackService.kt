@@ -1032,9 +1032,16 @@ class PlaybackService : MediaLibraryService() {
                             }
                             sameArtist + others
                         }
-                        ordered.chunked(250).forEach { batch ->
-                            if (!queueGate.isCurrent(token)) return@forEach
-                            val items = batch.map { trackItem(it.entity()) }
+                        // The service shares the UI's main thread, and every timeline change
+                        // is copied to the app's controller, the platform session (SystemUI,
+                        // Bluetooth) and the saved queue. Adding a whole large library in
+                        // 250-item batches made that work quadratic and froze the app or the
+                        // phone, so the queue is capped and added in one change. Shuffle
+                        // builds a SHUFFLE_QUEUE_SIZE sample of the whole filtered library.
+                        val limit = (if (shuffle) SHUFFLE_QUEUE_SIZE else MAX_LIBRARY_QUEUE) - 1
+                        val chosen = if (shuffle) ordered.shuffled().take(limit) else ordered.take(limit)
+                        if (chosen.isNotEmpty() && queueGate.isCurrent(token)) {
+                            val items = chosen.map { trackItem(it.entity()) }
                             mainHandler.post {
                                 if (queueGate.isCurrent(token) && !service.destroyed) session.player.addMediaItems(items)
                             }
@@ -1275,6 +1282,10 @@ class PlaybackService : MediaLibraryService() {
             const val MORE_ID = "more"
             const val SEARCH_RESULT_LIMIT = 100
             const val VOICE_QUEUE_LIMIT = 200
+            /** Largest queue "Play all" / "Shuffle" builds from the library, selected song included. */
+            const val MAX_LIBRARY_QUEUE = 3_000
+            /** "Shuffle" in the library plays this many random songs, first one included. */
+            const val SHUFFLE_QUEUE_SIZE = 688
             val WEAR_CONTROLLERS = setOf("com.google.android.wearable.app", "com.google.android.apps.wearables.maestro.companion")
         }
     }

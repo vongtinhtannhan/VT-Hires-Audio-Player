@@ -60,6 +60,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     // A single SELECT gives a consistent queue even if a scan commits during
     // preparation; OFFSET batches could skip or repeat tracks after an edit.
+    suspend fun randomAlbumTracks(selected: LibraryFilter): List<TrackEntity> =
+        dao.randomFilteredAlbumTracks(selected.source, selected.quality, selected.query)
+
     suspend fun playbackSeed(selected: LibraryFilter): List<TrackEntity> =
         dao.getFilteredPlaybackTracks(selected.source, selected.quality, selected.query)
 }

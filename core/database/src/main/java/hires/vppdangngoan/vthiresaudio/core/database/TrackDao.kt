@@ -52,6 +52,10 @@ interface TrackDao {
     @Query("SELECT " + GROUP_KEY + " AS groupKey, COUNT(*) AS count, MIN(tracks.artworkId) AS artworkId, CASE WHEN :kind = 'album' THEN tracks.albumId ELSE NULL END AS albumId, CASE WHEN :kind = 'album' THEN (SELECT title FROM albums WHERE id = tracks.albumId) ELSE NULL END AS title, MIN(tracks.albumArtist) AS subtitle" + FILTERED_SONGS + " AND (:kind != 'album' OR tracks.albumId IS NOT NULL) GROUP BY " + GROUP_KEY + " ORDER BY CASE WHEN :kind = 'year' THEN -CAST(" + GROUP_KEY + " AS INTEGER) END, COALESCE(title, groupKey) COLLATE NOCASE")
     fun observeLibraryGroups(kind: String, sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): Flow<List<LibraryGroup>>
 
+    /** Tracks of one album picked at random among those with a song matching the library filter, in disc/track order. */
+    @Query("SELECT tracks.*" + FILTERED_SONGS + " AND tracks.albumId = (SELECT tracks.albumId" + FILTERED_SONGS + " AND tracks.albumId IS NOT NULL GROUP BY tracks.albumId ORDER BY RANDOM() LIMIT 1) ORDER BY tracks.discNumber, tracks.trackNumber, tracks.titleSort, tracks.id")
+    suspend fun randomFilteredAlbumTracks(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<TrackEntity>
+
     @Query("SELECT tracks.*" + FILTERED_SONGS + " AND tracks.folder = :folder" + SONG_ORDER)
     suspend fun filteredFolderTracks(folder: String, sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<TrackEntity>
 
