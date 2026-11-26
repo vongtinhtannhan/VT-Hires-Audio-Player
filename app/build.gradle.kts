@@ -15,8 +15,8 @@ android {
         applicationId = "hires.vppdangngoan.vthiresaudio"
         minSdk = 25
         targetSdk = 35
-        versionCode = 26110302
-        versionName = "1.2.1"
+        versionCode = 26112601
+        versionName = "1.2.2"
 
         ndk {
             // Thêm x86_64 để chạy native path trên emulator.
