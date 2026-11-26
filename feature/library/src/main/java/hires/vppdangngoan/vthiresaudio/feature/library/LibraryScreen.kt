@@ -156,7 +156,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
         val labels = if (vietnamese) listOf("Bài hát", "Playlist", "Thư mục", "Nghệ sĩ", "Album", "Thể loại", "Năm") else listOf("Songs", "Playlists", "Folders", "Artists", "Albums", "Genres", "Years")
 
         if (isLandscape) {
-            Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 LibraryTitle(vietnamese, source, summary, compact = true, onSource = selectSource)
                 if (searchOpen) {
                     SearchField(query, { viewModel.query.value = it }, vietnamese, Modifier.weight(1f), compact = true, autoFocus = true, onClose = closeSearch)
@@ -368,7 +368,8 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
 @Composable private fun SearchField(value: String, change: (String) -> Unit, vi: Boolean, modifier: Modifier = Modifier.fillMaxWidth(), compact: Boolean = false, autoFocus: Boolean = false, onClose: (() -> Unit)? = null) {
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     if (autoFocus) LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    OutlinedTextField(value, change, modifier.heightIn(max = 50.dp).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = if (compact) 0.dp else 4.dp).focusRequester(focusRequester),
+    // No max height: an OutlinedTextField needs its 56 dp minimum, and capping it cut the typed text in half.
+    OutlinedTextField(value, change, modifier.padding(horizontal = if (compact) 6.dp else 16.dp, vertical = if (compact) 0.dp else 4.dp).focusRequester(focusRequester),
         placeholder = { Text(if (vi) "Tìm bài hát, nghệ sĩ, album…" else "Search songs, artists, albums…") },
         leadingIcon = { Icon(Icons.Outlined.Search, null) },
         trailingIcon = { if (value.isNotEmpty()) IconButton({ change("") }) { Icon(Icons.Outlined.Clear, null) } else if (onClose != null) IconButton(onClose) { Icon(Icons.Outlined.Clear, null) } },
@@ -380,8 +381,10 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
 
 @Composable private fun ActionButton(icon: ImageVector, label: String, enabled: Boolean, modifier: Modifier, click: () -> Unit) {
     val tonal = icon == Icons.Default.Shuffle
-    if (tonal) FilledTonalButton(click, modifier.heightIn(min = 42.dp), enabled = enabled, shape = CircleShape, colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface)) { Icon(icon, null); Spacer(Modifier.width(6.dp)); Text(label, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
-    else Button(click, modifier.heightIn(min = 42.dp), enabled = enabled, shape = CircleShape) { Icon(icon, null); Spacer(Modifier.width(6.dp)); Text(label, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
+    // Narrower side padding so "Album ngẫu nhiên" fits a phone-width button; ellipsis if it still cannot.
+    val padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    if (tonal) FilledTonalButton(click, modifier.heightIn(min = 42.dp), enabled = enabled, shape = CircleShape, contentPadding = padding, colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface)) { Icon(icon, null); Spacer(Modifier.width(6.dp)); Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge) }
+    else Button(click, modifier.heightIn(min = 42.dp), enabled = enabled, shape = CircleShape, contentPadding = padding) { Icon(icon, null); Spacer(Modifier.width(6.dp)); Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge) }
 }
 
 @Composable private fun TrackRow(track: TrackEntity, artworkDao: ArtworkDao, click: () -> Unit, favorite: () -> Unit, download: () -> Unit, playNext: () -> Unit = {}, addToQueue: () -> Unit = {}, onExclude: (() -> Unit)? = null, vietnamese: Boolean = true) {
@@ -499,7 +502,7 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
     }
 }
 
-@Composable private fun EmptyState(vi: Boolean) { Column(Modifier.fillMaxWidth().padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) { Text("♫", style = MaterialTheme.typography.displayMedium, color = LibraryAccent); Text(if (vi) "Chưa có bài hát phù hợp" else "No matching songs", style = MaterialTheme.typography.titleMedium); Text(if (vi) "Thêm hoặc quét thư mục trong Cài đặt" else "Add or scan folders in Settings", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+@Composable private fun EmptyState(vi: Boolean) { Column(Modifier.fillMaxWidth().padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) { Text("♫", style = MaterialTheme.typography.displayMedium, color = LibraryAccent); Text(if (vi) "Chưa có bài hát phù hợp" else "No matching songs", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface); Text(if (vi) "Thêm hoặc quét thư mục trong Cài đặt" else "Add or scan folders in Settings", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
 
 private fun unknown(vi: Boolean, kind: String) = if (vi) when (kind) { "artist" -> "Nghệ sĩ không rõ"; "genre" -> "Không rõ thể loại"; else -> "Không rõ năm" } else "Unknown $kind"
 private fun formatLabel(codec: String?) = codec.orEmpty().substringAfterLast('/').substringAfterLast('.').uppercase().ifBlank { "UNKNOWN" }
@@ -640,7 +643,7 @@ private fun AlphabetSongsList(
                 ) {
                     item {
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ActionButton(Icons.Default.Album, if (vi) "Album ngẫu nhiên" else "Random album", songs.itemCount > 0, Modifier.weight(1f), onPlayAll)
+                            ActionButton(Icons.Default.Album, if (vi) "Album ngẫu nhiên" else "Random album", songs.itemCount > 0, Modifier.weight(1.25f), onPlayAll)
                             ActionButton(Icons.Default.Shuffle, if (vi) "Trộn bài" else "Shuffle", songs.itemCount > 0, Modifier.weight(1f), onShuffle)
                         }
                     }
