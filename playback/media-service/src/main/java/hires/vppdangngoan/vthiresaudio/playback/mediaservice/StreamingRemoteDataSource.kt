@@ -34,14 +34,20 @@ internal class SmbStreamingDataSource(private val context: Context) : BaseDataSo
             opened = true
             transferStarted(dataSpec)
             return remaining
-        } catch (error: Exception) { close(); throw error }
+        } catch (error: Exception) { close(); throw withErrorCode(error) }
     }
+
+    /** Media3 knows nothing about jCIFS errors and would report them all as "unspecified". */
+    private fun withErrorCode(error: Exception): Exception =
+        if (error is jcifs.CIFSException) androidx.media3.datasource.DataSourceException(error, smbErrorCode(error)) else error
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("SMB read cancelled")
-        val read = requireNotNull(input).read(buffer, offset, minOf(remaining, length.toLong()).toInt())
+        val read = try {
+            requireNotNull(input).read(buffer, offset, minOf(remaining, length.toLong()).toInt())
+        } catch (error: jcifs.CIFSException) { throw withErrorCode(error) }
         if (read < 0) throw EOFException("SMB file ended before the requested range")
         if (read > 0) { remaining -= read; bytesTransferred(read) }
         return read

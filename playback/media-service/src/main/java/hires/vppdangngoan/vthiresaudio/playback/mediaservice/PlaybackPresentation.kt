@@ -20,17 +20,20 @@ object PlaybackPresentation {
         android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Tai nghe có dây · $name"
         else -> name
     }
-    fun friendlyError(message: String?, uri: String?): String {
-        val text = message.orEmpty().lowercase()
-        return when {
-            "permission" in text || "securityexception" in text -> "Không thể đọc tệp nhạc. Hãy cấp lại quyền Âm thanh."
-            "404" in text || "not found" in text || "filenotfound" in text -> "Không tìm thấy tệp nhạc trên nguồn đã chọn."
-            "timeout" in text || "timed out" in text -> sourceName(uri)?.let { "Máy chủ $it không phản hồi. Hãy kiểm tra kết nối." }
-                ?: "Máy chủ nhạc không phản hồi. Hãy kiểm tra kết nối."
-            "unknownhost" in text || "network" in text || "connect" in text -> sourceName(uri)?.let { "Không thể kết nối $it. Hãy kiểm tra mạng." }
-                ?: "Không thể kết nối nguồn nhạc. Hãy kiểm tra mạng."
-            text.isNotBlank() -> "Không thể phát bài này: ${message.orEmpty().take(120)}"
-            else -> "Không thể phát bài này."
+    fun friendlyError(error: androidx.media3.common.PlaybackException, uri: String?): String {
+        val source = sourceName(uri)
+        return when (PlaybackFailure.of(error)) {
+            PlaybackFailure.PERMISSION -> source?.let { "$it từ chối quyền đọc tệp nhạc. Hãy kiểm tra tài khoản và quyền thư mục." }
+                ?: "Không thể đọc tệp nhạc. Hãy cấp lại quyền Âm thanh."
+            PlaybackFailure.AUTH -> "${source ?: "Máy chủ nhạc"} từ chối truy cập. Hãy kiểm tra lại đăng nhập."
+            PlaybackFailure.NOT_FOUND -> "Không tìm thấy tệp nhạc trên nguồn đã chọn."
+            PlaybackFailure.TIMEOUT -> "Máy chủ ${source ?: "nhạc"} không phản hồi. Hãy kiểm tra kết nối."
+            PlaybackFailure.NETWORK -> "Không thể kết nối ${source ?: "nguồn nhạc"}. Hãy kiểm tra mạng."
+            PlaybackFailure.SERVER -> "Máy chủ ${source ?: "nhạc"} đang gặp lỗi. Hãy thử lại sau."
+            PlaybackFailure.UNSUPPORTED -> "Tệp nhạc bị hỏng hoặc máy không hỗ trợ định dạng này."
+            PlaybackFailure.OUTPUT -> "Thiết bị âm thanh không phát được bài này."
+            // Never the raw message: HTTP exception text may carry the stream URL and its token.
+            PlaybackFailure.OTHER -> "Không thể phát bài này (${error.errorCodeName.removePrefix("ERROR_CODE_")})."
         }
     }
 
@@ -46,17 +49,6 @@ object PlaybackPresentation {
         buffering -> "Đang tải dữ liệu"
         type.equals("local", true) || uri.orEmpty().startsWith("content://") || uri.orEmpty().startsWith("file://") -> "Phát từ thiết bị"
         else -> "Đang phát trực tuyến"
-    }
-
-    /** Retry only transient remote transport failures; missing or local files cannot recover by retrying. */
-    fun shouldRetry(uri: String?, message: String?): Boolean {
-        val value = uri.orEmpty().lowercase()
-        val error = message.orEmpty().lowercase()
-        val isRemote = value.startsWith("navidrome://") || value.startsWith("smb://") ||
-            value.startsWith("webdav://") || value.startsWith("http://") || value.startsWith("https://")
-        val isPermanent = "404" in error || "not found" in error || "filenotfound" in error ||
-            "permission" in error || "securityexception" in error || "unsupported" in error
-        return isRemote && !isPermanent
     }
 
     private fun sourceName(uri: String?): String? = when {

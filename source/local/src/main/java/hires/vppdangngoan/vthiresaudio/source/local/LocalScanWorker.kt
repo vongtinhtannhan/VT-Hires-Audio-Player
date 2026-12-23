@@ -50,7 +50,7 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                 val (batch, seen) = pendingLock.withLock {
                     (pending.toList() to pendingSeen.toList()).also { pending.clear(); pendingSeen.clear() }
                 }
-                if (batch.isNotEmpty()) database.trackDao().upsertAll(batch)
+                if (batch.isNotEmpty()) database.trackDao().upsertAll(batch, preserveUserData = true)
                 if (seen.isNotEmpty()) database.trackDao().recordSeenBatch(seen)
             }
             suspend fun markSeen(uri: String, track: TrackEntity? = null) {
@@ -86,6 +86,7 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                         val artworkReady = track.artworkId != null && track.artworkId in healthyArtwork
                         val unchanged = track.matchesScanFingerprint(size, modifiedAt, sidecars) &&
                             track.title.isNotBlank() &&
+                            !hires.vppdangngoan.vthiresaudio.source.local.isDocumentPathTitle(track.title, android.net.Uri.decode(uri).substringAfterLast('/').substringAfterLast(':')) &&
                             (artworkReady || (track.artworkId == null && MissingArtworkCache.contains(applicationContext, uri, size, modifiedAt)))
                         if (unchanged) markSeen(uri)
                         unchanged

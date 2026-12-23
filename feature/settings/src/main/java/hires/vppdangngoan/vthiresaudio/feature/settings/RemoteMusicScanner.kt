@@ -131,7 +131,10 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
             val pendingTracks = mutableListOf<TrackEntity>()
             val pendingSeen = mutableListOf<ScanSeenEntity>()
             suspend fun flushPending() {
-                if (pendingTracks.isNotEmpty()) { database.trackDao().upsertAll(pendingTracks.toList()); pendingTracks.clear() }
+                if (pendingTracks.isNotEmpty()) {
+                    // Songs wait here while others are read: play counts and favourites changed meanwhile must win.
+                    database.trackDao().upsertAll(pendingTracks.toList(), preserveUserData = true); pendingTracks.clear()
+                }
                 if (pendingSeen.isNotEmpty()) { database.trackDao().recordSeenBatch(pendingSeen.toList()); pendingSeen.clear() }
             }
             audio.forEachIndexed { index, entry ->
@@ -197,7 +200,6 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                             null
                         } }
                             ?.takeIf(String::isNotBlank)?.let { database.lyricsDao().upsert(LyricsEntity(uri = uri, content = it, updatedAt = System.currentTimeMillis())) }
-                            ?: existing?.lyricsId
                         val coverNames = setOf(
                             "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
                             "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
@@ -229,7 +231,7 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                             if (error is kotlinx.coroutines.CancellationException) throw error
                             DiagnosticLog.record(context, "remote-artwork", error)
                             null
-                        } ?: existing?.artworkId
+                        } // null keeps the cover the row has when it is written
                         pendingTracks += TrackEntity(
                             id = existing?.id ?: 0, sourceId = config.sourceId, uri = uri,
                             title = meta(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: base,
@@ -264,7 +266,7 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                         title = entry.path.substringAfterLast('/').substringBeforeLast('.'),
                         codec = entry.path.substringAfterLast('.').uppercase(Locale.ROOT),
                         folder = entry.path.substringBeforeLast('/', "").substringAfterLast('/').ifBlank { null })
-                    pendingTracks += fallback.copy(fileSize = entry.size, modifiedAt = entry.modified,
+                    pendingTracks += fallback.copy(artworkId = null, lyricsId = null, fileSize = entry.size, modifiedAt = entry.modified,
                         scanGeneration = generation, metadataVersion = 0, sidecarFingerprint = fingerprint)
                     imported++
                     reportProgress(index, entry.path.substringAfterLast('/'))

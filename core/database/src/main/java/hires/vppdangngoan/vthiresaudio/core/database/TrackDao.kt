@@ -96,7 +96,7 @@ interface TrackDao {
     }
 
     @Transaction
-    suspend fun upsertAll(tracks: List<TrackEntity>) {
+    suspend fun upsertAll(tracks: List<TrackEntity>, preserveUserData: Boolean = false) {
         if (tracks.isEmpty()) return
         val rules = tracks.map { it.sourceId }.distinct().chunked(500)
             .flatMap { exclusionRules(it) }.groupBy { it.sourceId }
@@ -105,7 +105,9 @@ interface TrackDao {
         insertTrackRows(tracks.map { track ->
             val hidden = rules[track.sourceId].orEmpty().any { it.matches(track) }
             val old = previous[track.sourceId to track.uri]
-            val preserved = if (hidden && old != null) track.preservingUserData(old) else track
+            val preserved = if (old != null && (hidden || preserveUserData)) {
+                track.preservingUserData(old).copy(playCount = maxOf(old.playCount, track.playCount))
+            } else track
             preserved.normalizedMetadata(old).copy(folder = libraryFolderKey(track), isExcluded = hidden)
         })
     }

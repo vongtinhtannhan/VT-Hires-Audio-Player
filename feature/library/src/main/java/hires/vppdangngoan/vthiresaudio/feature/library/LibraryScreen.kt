@@ -97,6 +97,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val sourceTypes = remember(sources) { sources.associate { it.id to it.type } }
+    val sourcesInUse = remember(sources, source) { librarySourcesInUse(sources.map { it.type }, source) }
     var removal by remember { mutableStateOf<LibraryRemovalRequest?>(null) }
     var exclusionsOpen by remember { mutableStateOf(false) }
     fun excludeFolder(name: String) {
@@ -157,7 +158,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
 
         if (isLandscape) {
             Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                LibraryTitle(vietnamese, source, summary, compact = true, onSource = selectSource)
+                LibraryTitle(vietnamese, source, sourcesInUse, summary, compact = true, onSource = selectSource)
                 if (searchOpen) {
                     SearchField(query, { viewModel.query.value = it }, vietnamese, Modifier.weight(1f), compact = true, autoFocus = true, onClose = closeSearch)
                 } else {
@@ -209,7 +210,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                LibraryTitle(vietnamese, source, summary, compact = false, onSource = selectSource, modifier = Modifier.weight(1f))
+                LibraryTitle(vietnamese, source, sourcesInUse, summary, compact = false, onSource = selectSource, modifier = Modifier.weight(1f))
                 LibraryActions(vietnamese, searchOpen, filtersActive, onSearch = { if (searchOpen) closeSearch() else searchOpen = true }, onFilters = { showFilters = true }, nav = navController, openPlaylists = { tab = LibraryTab.PLAYLISTS.ordinal }, onExclusions = { exclusionsOpen = true })
             }
             androidx.compose.animation.AnimatedVisibility(searchOpen) {
@@ -257,10 +258,14 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     }
 }
 
-private val LibrarySources = listOf("all", "local", "navidrome", "smb")
+internal val LibrarySources = listOf("all", "local", "navidrome", "smb", "webdav")
 
-/** The title doubles as the source switch: "Library" (all), On device, Navidrome or SMB. */
-@Composable private fun LibraryTitle(vi: Boolean, source: String, summary: String, compact: Boolean, onSource: (String) -> Unit, modifier: Modifier = Modifier) {
+/** Kinds of source the user has added; the selected one stays so it can always be switched away from. */
+internal fun librarySourcesInUse(types: Collection<String>, selected: String): List<String> =
+    LibrarySources.filter { key -> key == "all" || key == selected || types.any { it.equals(key, ignoreCase = true) } }
+
+/** The title doubles as the source switch: "Library" (all), On device, Navidrome, SMB or WebDAV. */
+@Composable private fun LibraryTitle(vi: Boolean, source: String, sources: List<String>, summary: String, compact: Boolean, onSource: (String) -> Unit, modifier: Modifier = Modifier) {
     var menu by remember { mutableStateOf(false) }
     val title = if (source == "all") (if (vi) "Thư viện" else "Library") else sourceLabel(vi, source)
     val switchLabel = if (vi) "Đổi nguồn thư viện" else "Change library source"
@@ -276,7 +281,7 @@ private val LibrarySources = listOf("all", "local", "navidrome", "smb")
                 Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(menu, { menu = false }) {
-                LibrarySources.forEach { key ->
+                sources.forEach { key ->
                     val label = if (key == "all") (if (vi) "Thư viện (Tất cả)" else "Library (All)") else sourceLabel(vi, key)
                     DropdownMenuItem(
                         text = { Text(label, fontWeight = if (key == source) FontWeight.Bold else FontWeight.Normal, color = if (key == source) LibraryAccent else MaterialTheme.colorScheme.onSurface) },
@@ -294,7 +299,7 @@ private val LibrarySources = listOf("all", "local", "navidrome", "smb")
 private fun sourceIcon(key: String): ImageVector = when (key) {
     "local" -> Icons.Default.PhoneAndroid
     "navidrome" -> Icons.Default.Cloud
-    "smb" -> Icons.Default.Dns
+    "smb", "webdav" -> Icons.Default.Dns
     else -> Icons.Default.LibraryMusic
 }
 
@@ -324,11 +329,12 @@ private fun libraryFilterSummary(vi: Boolean, count: Int, quality: String): Stri
     return parts.joinToString(" · ")
 }
 
-private fun sourceLabel(vi: Boolean, key: String) = when (key) {
+internal fun sourceLabel(vi: Boolean, key: String) = when (key) {
     "all" -> if (vi) "Tất cả" else "All"
     "local" -> if (vi) "Trên máy" else "Local"
     "navidrome" -> "Navidrome"
     "smb" -> "SMB"
+    "webdav" -> "WebDAV"
     else -> key.replaceFirstChar { it.uppercase() }
 }
 
@@ -507,7 +513,8 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
 private fun unknown(vi: Boolean, kind: String) = if (vi) when (kind) { "artist" -> "Nghệ sĩ không rõ"; "genre" -> "Không rõ thể loại"; else -> "Không rõ năm" } else "Unknown $kind"
 private fun formatLabel(codec: String?) = codec.orEmpty().substringAfterLast('/').substringAfterLast('.').uppercase().ifBlank { "UNKNOWN" }
 private fun duration(ms: Long?) = ms?.let { "%d:%02d".format(it / 60_000, it / 1_000 % 60) } ?: "--:--"
-private fun isHiRes(track: TrackEntity) = formatLabel(track.codec) in setOf("FLAC", "WAV") && (track.bitDepth ?: 0) > 16 && (track.bitrate ?: 0) > 1500
+/** The same category the Hi-Res filter and the automatic playlist use. */
+internal fun isHiRes(track: TrackEntity) = track.qualityCategory == "Hires"
 
 @Composable private fun Artwork(id: Long?, dao: ArtworkDao, size: Dp, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp), modifier: Modifier = Modifier) {
     val model by produceState(hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels.cached(id), id) {

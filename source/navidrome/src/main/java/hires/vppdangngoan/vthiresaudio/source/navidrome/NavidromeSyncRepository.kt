@@ -130,7 +130,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                 val uri = NavidromeIdentity.uri(server, username, track.id)
                 seen += ScanSeenEntity(sourceId, uri, generation)
                 val existing = existingByUri[uri]
-                val fingerprint = serverFingerprint(track, albumTitle, album.artist)
+                val fingerprint = serverFingerprint(track, albumTitle, album.artist, album.year)
                 val unchanged = existing != null && existing.sidecarFingerprint == fingerprint &&
                     existing.albumId == albumId && (existing.artworkId != null || artworkId == null) &&
                     existing.playCount >= (track.playCount ?: 0)
@@ -185,7 +185,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
             }
             // One transaction per album: observers refresh once per album, not once per song.
             database.withTransaction {
-                if (changed.isNotEmpty()) database.trackDao().upsertAll(changed)
+                if (changed.isNotEmpty()) database.trackDao().upsertAll(changed, preserveUserData = true)
                 database.trackDao().recordSeenBatch(seen)
             }
             }
@@ -266,8 +266,8 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                 ?: return@runCatching emptyMap()
             if (!response.status.equals("ok", true)) return@runCatching emptyMap()
             val page = response.searchResult3.song
-            // A server that ignores songOffset would return the same page forever.
-            if (page.isNotEmpty() && page.none { ids.add(it.id) }) return@runCatching emptyMap()
+            // Duplicate IDs make album completeness unreliable. Fall back to album details.
+            for (song in page) if (!ids.add(song.id)) return@runCatching emptyMap()
             songs += page
             if (page.size < SONG_PAGE) break
             offset += page.size
@@ -276,9 +276,9 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; emptyMap() }
 
     /** What the server says about a file; when it is unchanged the stored row is left as it is. */
-    private fun serverFingerprint(track: Child, albumTitle: String, albumArtist: String?): String {
+    private fun serverFingerprint(track: Child, albumTitle: String, albumArtist: String?, albumYear: Int?): String {
         val text = listOf(
-            track.title, track.name, track.path, track.artist, albumTitle, albumArtist, track.genre, track.year, track.track,
+            track.title, track.name, track.path, track.artist, albumTitle, albumArtist, track.genre, track.year ?: albumYear, track.track,
             track.discNumber, track.duration, track.suffix, track.contentType, track.bitRate, track.samplingRate,
             track.bitDepth, track.channelCount, track.size, track.created,
         ).joinToString("\u0001") { it?.toString().orEmpty() }

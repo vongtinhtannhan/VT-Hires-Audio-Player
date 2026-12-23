@@ -17,7 +17,8 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.flow.map
@@ -63,12 +64,6 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
     val scope = rememberCoroutineScope()
 
     var name by remember { mutableStateOf("") }
-    var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
-    var automaticPlaylist by remember { mutableStateOf<String?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var renameText by remember { mutableStateOf("") }
-    var showDeleteDialog by remember { mutableStateOf(false) }
     val vi = remember { hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.isVietnamese(context) }
     val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -76,10 +71,6 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
             android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }
-
-    val selectedTracks by remember(selectedPlaylistId) {
-        selectedPlaylistId?.let { dao.observeTracks(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
-    }.collectAsStateWithLifecycle(emptyList())
 
     val mostPlayed by trackDao.observeMostPlayed().collectAsStateWithLifecycle(emptyList())
     val recentlyAdded by trackDao.observeRecentlyAdded().collectAsStateWithLifecycle(emptyList())
@@ -151,7 +142,7 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                 items(playlists, key = { it.id }) { playlist ->
                     val playlistTracks by dao.observeTracks(playlist.id).collectAsStateWithLifecycle(emptyList())
                     AutoPlaylistRow(playlist.name, playlistTracks.size, playlistTracks.firstOrNull()?.artworkId) {
-                        selectedPlaylistId = playlist.id
+                        navController?.navigate("playlist/custom/${playlist.id}")
                     }
                 }
             }
@@ -175,7 +166,7 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                 items(playlists, key = { it.id }) { playlist ->
                     val playlistTracks by dao.observeTracks(playlist.id).collectAsStateWithLifecycle(emptyList())
                     AutoPlaylistRow(playlist.name, playlistTracks.size, playlistTracks.firstOrNull()?.artworkId) {
-                        selectedPlaylistId = playlist.id
+                        navController?.navigate("playlist/custom/${playlist.id}")
                     }
                 }
             }
@@ -241,6 +232,8 @@ private fun PlaylistDetailView(
     onDeletePlaylist: (() -> Unit)? = null,
     onRemoveTracks: ((Set<Long>) -> Unit)? = null,
     onExport: (() -> Unit)? = null,
+    onShuffle: (() -> Unit)? = null,
+    vietnamese: Boolean = true,
 ) {
     val context = LocalContext.current
     val database = remember(context) { MusicDatabaseProvider.get(context) }
@@ -253,8 +246,22 @@ private fun PlaylistDetailView(
     val artwork = produceState<android.graphics.Bitmap?>(initialValue = null, key1 = artworkBytes) {
         this.value = withContext(Dispatchers.Default) { BoundedArtworkDecoder.decode(artworkBytes, 1024) }
     }.value
-    val vietnamese = remember { context.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE).getBoolean("vietnamese", false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val actions: @Composable (Boolean) -> Unit = { stacked ->
+        PlaylistActions(vietnamese, tracks.isNotEmpty(), stacked, { onPlay(0) }, onShuffle, onPlayNext, onAddTrack, onRename, onExport, onDeletePlaylist)
+    }
+    val selectionBar: @Composable () -> Unit = {
+        if (selectedIds.isNotEmpty() && onRemoveTracks != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (vietnamese) "Đã chọn ${selectedIds.size} bài" else "${selectedIds.size} selected", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
+                TextButton(onClick = { onRemoveTracks(selectedIds); selectedIds = emptySet() }) { Text(if (vietnamese) "Xóa đã chọn" else "Remove selected") }
+            }
+        }
+    }
+    val trackControls: @Composable (Int, TrackEntity) -> Unit = { index, track ->
+        PlaylistTrackControls(vietnamese, track, index, tracks.lastIndex, track.id in selectedIds,
+            { checked -> selectedIds = if (checked) selectedIds + track.id else selectedIds - track.id }, onMoveTrack, onRemoveTrack)
+    }
 
     if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
         Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -265,25 +272,23 @@ private fun PlaylistDetailView(
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f)),
             ) {
                 Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = .22f), androidx.compose.ui.graphics.Color.Transparent))).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.size(130.dp).shadow(16.dp, RoundedCornerShape(20.dp), spotColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = .5f)).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .18f)), contentAlignment = Alignment.Center) {
-                        if (artwork != null) androidx.compose.foundation.Image(artwork.asImageBitmap(), "Album artwork", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        else Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(60.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
-                    Text(title, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Text(tracks.size.toString() + if (vietnamese) " bài hát" else " tracks", Modifier.padding(top = 4.dp, bottom = 20.dp), color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .72f))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onPlay(0) }, enabled = tracks.isNotEmpty(), modifier = Modifier.weight(1f).height(44.dp), shape = CircleShape, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) { Icon(Icons.Outlined.PlayArrow, null); Text(if (vietnamese) "Phát tất cả" else "Play all", Modifier.padding(start = 8.dp)) }
-                        if (onPlayNext != null) OutlinedButton(onClick = onPlayNext, enabled = tracks.isNotEmpty(), modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(if (vietnamese) "Tiếp theo" else "Play next") }
-                        if (onAddTrack != null) {
-                            OutlinedButton(onClick = onAddTrack, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 12.dp)) { Icon(Icons.Default.Add, null) }
+                    // A phone on its side has about 200 dp here: a small cover beside the name keeps every button on screen.
+                    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .18f)), contentAlignment = Alignment.Center) {
+                            if (artwork != null) androidx.compose.foundation.Image(artwork.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            else Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
                         }
-                        if (onRename != null) OutlinedButton(onClick = onRename, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Đổi tên") }
-                        if (onDeletePlaylist != null) OutlinedButton(onClick = onDeletePlaylist, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Xóa") }
-                        if (onExport != null) OutlinedButton(onClick = onExport, enabled = tracks.isNotEmpty(), modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("M3U8") }
+                        Column(Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            Text(tracks.size.toString() + if (vietnamese) " bài hát" else " tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
+                    actions(true)
                 }
             }
-            LazyColumn(Modifier.weight(.72f).fillMaxHeight(), contentPadding = PaddingValues(bottom = 12.dp)) {
+            Column(Modifier.weight(.72f).fillMaxHeight()) {
+            selectionBar()
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
                 itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPlay(index) }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text((index + 1).toString().padStart(2, "0"[0]), Modifier.width(32.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
@@ -293,15 +298,13 @@ private fun PlaylistDetailView(
                             Text(codecText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
                         if (onRemoveTrack != null) {
-                            Checkbox(checked = track.id in selectedIds, onCheckedChange = { checked -> selectedIds = if (checked) selectedIds + track.id else selectedIds - track.id })
-                            IconButton(onClick = { if (index > 0) onMoveTrack?.invoke(index, index - 1) }, enabled = index > 0) { Text("↑") }
-                            IconButton(onClick = { if (index < tracks.lastIndex) onMoveTrack?.invoke(index, index + 1) }, enabled = index < tracks.lastIndex) { Text("↓") }
-                            IconButton(onClick = { onRemoveTrack(track.id) }) { Icon(Icons.Outlined.DeleteOutline, "Xóa", tint = MaterialTheme.colorScheme.error) }
+                            trackControls(index, track)
                         } else {
                             Text(track.durationMs?.let { "%d:%02d".format(it / 60_000, it / 1_000 % 60) } ?: "--:--", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
+            }
             }
         }
         return
@@ -309,7 +312,7 @@ private fun PlaylistDetailView(
 
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.26f), androidx.compose.ui.graphics.Color.Transparent)))) {
-            Row(Modifier.fillMaxWidth().padding(top = 32.dp, start = 20.dp, end = 20.dp, bottom = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 32.dp, start = 20.dp, end = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (artwork != null) {
                     androidx.compose.foundation.Image(artwork.asImageBitmap(), null, Modifier.size(136.dp).shadow(18.dp, RoundedCornerShape(20.dp), spotColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = .55f)).clip(RoundedCornerShape(20.dp)), contentScale = ContentScale.Crop)
                 } else {
@@ -322,26 +325,12 @@ private fun PlaylistDetailView(
                     Text("PLAYLIST", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = MaterialTheme.colorScheme.primary)
                     Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Text(tracks.size.toString() + if (vietnamese) " bài hát" else " tracks", Modifier.padding(top = 4.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onPlay(0) }, enabled = tracks.isNotEmpty(), modifier = Modifier.weight(1f).height(44.dp), shape = CircleShape, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) { Icon(Icons.Outlined.PlayArrow, null); Text(if (vietnamese) "Phát tất cả" else "Play all", Modifier.padding(start = 8.dp), maxLines = 1) }
-                        if (onPlayNext != null) OutlinedButton(onClick = onPlayNext, enabled = tracks.isNotEmpty(), modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(if (vietnamese) "Tiếp theo" else "Play next") }
-                        if (onAddTrack != null) {
-                            OutlinedButton(onClick = onAddTrack, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 12.dp)) { Icon(Icons.Default.Add, null) }
-                        }
-                        if (onRename != null) OutlinedButton(onClick = onRename, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Đổi tên") }
-                        if (onDeletePlaylist != null) OutlinedButton(onClick = onDeletePlaylist, modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Xóa") }
-                        if (onExport != null) OutlinedButton(onClick = onExport, enabled = tracks.isNotEmpty(), modifier = Modifier.height(44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("M3U8") }
-                    }
                 }
             }
         }
+        Box(Modifier.padding(start = 20.dp, end = 12.dp, bottom = 12.dp)) { actions(false) }
 
-        if (selectedIds.isNotEmpty() && onRemoveTracks != null) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Đã chọn ${selectedIds.size} bài", Modifier.weight(1f))
-                TextButton(onClick = { onRemoveTracks(selectedIds); selectedIds = emptySet() }) { Text("Xóa đã chọn") }
-            }
-        }
+        selectionBar()
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
             itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).clickable { onPlay(index) }.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -352,10 +341,7 @@ private fun PlaylistDetailView(
                         Text(codecText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                         if (onRemoveTrack != null) {
-                            Checkbox(checked = track.id in selectedIds, onCheckedChange = { checked -> selectedIds = if (checked) selectedIds + track.id else selectedIds - track.id })
-                        IconButton(onClick = { if (index > 0) onMoveTrack?.invoke(index, index - 1) }, enabled = index > 0) { Text("↑") }
-                        IconButton(onClick = { if (index < tracks.lastIndex) onMoveTrack?.invoke(index, index + 1) }, enabled = index < tracks.lastIndex) { Text("↓") }
-                        IconButton(onClick = { onRemoveTrack(track.id) }) { Icon(Icons.Outlined.DeleteOutline, "Xóa", tint = MaterialTheme.colorScheme.error) }
+                            trackControls(index, track)
                     } else {
                         Text(track.durationMs?.let { "%d:%02d".format(it / 60_000, it / 1_000 % 60) } ?: "--:--", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -365,8 +351,68 @@ private fun PlaylistDetailView(
     }
 }
 
+/** Play and shuffle always fit; everything else is in the menu. [stacked] is for the narrow landscape card. */
 @Composable
-fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: PlaybackController, vietnamese: Boolean) {
+private fun PlaylistActions(
+    vi: Boolean, hasTracks: Boolean, stacked: Boolean, onPlayAll: () -> Unit, onShuffle: (() -> Unit)?, onPlayNext: (() -> Unit)?,
+    onAddTrack: (() -> Unit)?, onRename: (() -> Unit)?, onExport: (() -> Unit)?, onDelete: (() -> Unit)?,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val play: @Composable (Modifier) -> Unit = { modifier ->
+        Button(onClick = onPlayAll, enabled = hasTracks, modifier = modifier.height(48.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Icon(Icons.Outlined.PlayArrow, null)
+            Text(if (vi) "Phát tất cả" else "Play all", Modifier.padding(start = 8.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+    }
+    val more: @Composable () -> Unit = {
+        if (onShuffle != null) FilledTonalIconButton(onClick = onShuffle, enabled = hasTracks, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Outlined.Shuffle, if (vi) "Trộn bài" else "Shuffle")
+        }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, if (vi) "Tùy chọn playlist" else "Playlist options", tint = MaterialTheme.colorScheme.onSurface) }
+            DropdownMenu(menu, { menu = false }) {
+                @Composable fun entry(label: String, enabled: Boolean = true, action: (() -> Unit)?) {
+                    if (action != null) DropdownMenuItem({ Text(label) }, { menu = false; action() }, enabled = enabled)
+                }
+                entry(if (vi) "Thêm bài hát" else "Add songs", action = onAddTrack)
+                entry(if (vi) "Phát tiếp theo" else "Play next", hasTracks, onPlayNext)
+                entry(if (vi) "Đổi tên" else "Rename", action = onRename)
+                entry(if (vi) "Xuất file M3U8" else "Export M3U8 file", hasTracks, onExport)
+                entry(if (vi) "Xóa playlist" else "Delete playlist", action = onDelete)
+            }
+        }
+    }
+    if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        play(Modifier.fillMaxWidth())
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { more() }
+    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        play(Modifier.weight(1f))
+        more()
+    }
+}
+
+/** One checkbox and one menu per song: four buttons in a row left no room for the title on a phone. */
+@Composable
+private fun PlaylistTrackControls(
+    vi: Boolean, track: TrackEntity, index: Int, lastIndex: Int, selected: Boolean, onSelected: (Boolean) -> Unit,
+    onMove: ((Int, Int) -> Unit)?, onRemove: ((Long) -> Unit)?,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Checkbox(checked = selected, onCheckedChange = onSelected)
+    Box {
+        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, if (vi) "Tùy chọn ${track.title}" else "Options for ${track.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        DropdownMenu(menu, { menu = false }) {
+            if (onMove != null) {
+                DropdownMenuItem({ Text(if (vi) "Chuyển lên" else "Move up") }, { menu = false; onMove(index, index - 1) }, enabled = index > 0)
+                DropdownMenuItem({ Text(if (vi) "Chuyển xuống" else "Move down") }, { menu = false; onMove(index, index + 1) }, enabled = index < lastIndex)
+            }
+            if (onRemove != null) DropdownMenuItem({ Text(if (vi) "Xóa khỏi playlist" else "Remove from playlist") }, { menu = false; onRemove(track.id) })
+        }
+    }
+}
+
+@Composable
+fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: PlaybackController, vietnamese: Boolean, onDeleted: () -> Unit = {}) {
     val context = LocalContext.current
     val database = remember(context) { MusicDatabaseProvider.get(context) }
     val trackDao = database.trackDao()
@@ -467,7 +513,7 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
     }
     if (showDeleteDialog && type == "custom") {
         AlertDialog(onDismissRequest = { showDeleteDialog = false }, title = { Text("Xóa playlist?") }, text = { Text("Playlist và danh sách bài hát sẽ bị xóa.") },
-            confirmButton = { TextButton(onClick = { scope.launch { id.toLongOrNull()?.let { database.playlistDao().delete(it) } }; showDeleteDialog = false }) { Text("Xóa") } },
+            confirmButton = { TextButton(onClick = { showDeleteDialog = false; scope.launch { id.toLongOrNull()?.let { database.playlistDao().delete(it) }; withContext(Dispatchers.Main) { onDeleted() } } }) { Text("Xóa") } },
             dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("Hủy") } })
     }
 
@@ -483,6 +529,16 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
                 }
             }
         },
+        onShuffle = {
+            val requestedTracks = tracks.shuffled()
+            playbackController.playPreparedQueue(shuffle = true) {
+                withContext(Dispatchers.Default) {
+                    val queue = buildPlaybackQueue(context, requestedTracks.map { it.asDomain() }, 0)
+                    queue.items to queue.startIndex
+                }
+            }
+        },
+        vietnamese = vietnamese,
         onPlayNext = if (type == "custom") { {
             scope.launch {
                 val queue = withContext(Dispatchers.Default) { buildPlaybackQueue(context, tracks.map { it.asDomain() }, 0) }

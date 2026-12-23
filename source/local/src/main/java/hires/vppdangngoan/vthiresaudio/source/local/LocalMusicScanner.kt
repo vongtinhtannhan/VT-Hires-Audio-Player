@@ -424,7 +424,7 @@ class LocalMusicScanner(
             TrackEntity(
                 sourceId = sourceId,
                 uri = uri.toString(),
-                title = metadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: uri.lastPathSegment.orEmpty(),
+                title = scannedTitle(metadata(MediaMetadataRetriever.METADATA_KEY_TITLE), file.name),
                 albumId = albumId,
                 artistId = artistId, artistName = artistName,
                 albumArtist = albumArtist,

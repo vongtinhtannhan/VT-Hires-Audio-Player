@@ -707,13 +707,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            val quality = when {
-                snapshot.aac128Requested -> "AAC 128K"
-                track?.codec?.lowercase()?.let { it in listOf("flac", "wav") } == true &&
-                    (track?.bitDepth ?: 0) > 16 && (track?.bitrate ?: 0) > 1500 -> "HI-RES"
-                track?.codec?.lowercase()?.let { it in listOf("flac", "alac", "wav") } == true -> "LOSSLESS"
-                else -> "LOSSY"
-            }
+            val quality = nowPlayingQuality(track?.qualityCategory, snapshot.aac128Requested)
             val qualityColor = when (quality) {
                 "HI-RES" -> Color(0xFFF5C451)
                 "LOSSLESS" -> Color(0xFF4FD1A5)
@@ -755,35 +749,7 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(if (compactPortrait) 86.dp else 102.dp)
-                .pointerInput(snapshot.currentUri) {
-                    var preview = latestProgress.positionMs
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = {
-                            nowPlayingViewModel.setWaveformSeeking(true)
-                            preview = latestProgress.positionMs
-                            nowPlayingViewModel.setWaveformPreviewPosition(preview)
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            val durationMs = latestProgress.durationMs
-                            if (durationMs > 0) {
-                                preview = (preview + dragAmount.x.toLong() * durationMs / size.width)
-                                    .coerceIn(0L, durationMs)
-                                nowPlayingViewModel.setWaveformPreviewPosition(preview)
-                            }
-                        },
-                        onDragEnd = {
-                            controller.seekTo(preview)
-                            nowPlayingViewModel.setWaveformPreviewPosition(null)
-                            nowPlayingViewModel.setWaveformSeeking(false)
-                        },
-                        onDragCancel = {
-                            nowPlayingViewModel.setWaveformPreviewPosition(null)
-                            nowPlayingViewModel.setWaveformSeeking(false)
-                        },
-                    )
-                },
+                .height(if (compactPortrait) 86.dp else 102.dp),
             contentAlignment = Alignment.Center,
         ) {
             WaveformProgress(progress.positionMs, progress.durationMs, snapshot.currentUri ?: "", controller::seekTo, Modifier.matchParentSize().padding(vertical = 8.dp), onPreviewPosition = { nowPlayingViewModel.setWaveformPreviewPosition(it) }, onSeekingChanged = { nowPlayingViewModel.setWaveformSeeking(it) })
@@ -795,34 +761,10 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
                 Modifier
                     .fillMaxWidth()
                     .alpha(if (waveformSeeking) 0f else 1f)
-                    .pointerInput(snapshot.currentUri) {
-                        var preview = latestProgress.positionMs
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                nowPlayingViewModel.setWaveformSeeking(true)
-                                preview = latestProgress.positionMs
-                                nowPlayingViewModel.setWaveformPreviewPosition(preview)
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val durationMs = latestProgress.durationMs
-                                if (durationMs > 0) {
-                                    preview = (preview + dragAmount.x.toLong() * durationMs / size.width)
-                                        .coerceIn(0L, durationMs)
-                                    nowPlayingViewModel.setWaveformPreviewPosition(preview)
-                                }
-                            },
-                            onDragEnd = {
-                                controller.seekTo(preview)
-                                nowPlayingViewModel.setWaveformPreviewPosition(null)
-                                nowPlayingViewModel.setWaveformSeeking(false)
-                            },
-                            onDragCancel = {
-                                nowPlayingViewModel.setWaveformPreviewPosition(null)
-                                nowPlayingViewModel.setWaveformSeeking(false)
-                            },
-                        )
-                    },
+                    // The buttons cover most of the waveform, so holding one and dragging seeks too,
+                    // from the current position because the finger did not start on a point in time.
+                    .holdToSeek(snapshot.currentUri ?: "", progress.durationMs, controller::seekTo, nowPlayingViewModel::setWaveformPreviewPosition,
+                        nowPlayingViewModel::setWaveformSeeking, currentPosition = { latestProgress.positionMs }),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1215,10 +1157,10 @@ private fun LandscapeNowPlaying(
             }
             Text(if (snapshot.aac128Requested) "AAC 128 kbps · Nguồn: ${formatLabel(track?.codec)}" else "${formatLabel(track?.codec)} · ${shortSampleRate(track?.sampleRate)} · ${track?.bitrate?.let { "${it}k" } ?: "—"} · ${track?.bitDepth?.let { "${it}bit" } ?: "—"} · ${formatBytes(track?.fileSize)}", color = primaryTextColor, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             Text(
-                listOfNotNull(snapshot.sourceLabel, snapshot.transportLabel, snapshot.outputDevice?.let { "Đầu ra: $it" }).joinToString(" · "),
-                color = secondaryTextColor,
+                snapshot.errorMessage ?: listOfNotNull(snapshot.sourceLabel, snapshot.transportLabel, snapshot.outputDevice?.let { "Đầu ra: $it" }).joinToString(" · "),
+                color = if (snapshot.errorMessage != null) MaterialTheme.colorScheme.error else secondaryTextColor,
                 style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
+                maxLines = if (snapshot.errorMessage != null) 2 else 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             usbNowPlayingStatus?.let { Text("USB Hi-Fi · $it", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
@@ -1606,40 +1548,63 @@ private fun FullscreenLyricsDialog(lines: List<LrcLine>, translated: List<LrcLin
     }
 }
 
+/** Now Playing badge for the library's quality category, or null when the quality is not known. */
+internal fun nowPlayingQuality(category: String?, aac128: Boolean): String? = when {
+    aac128 -> "AAC 128K"
+    category == "Hires" -> "HI-RES"
+    category == "Lossless" -> "LOSSLESS"
+    category == "Lossy" -> "LOSSY"
+    else -> null
+}
+
+/**
+ * Hold, then drag to seek once on release: to the point under the finger, or relative to [currentPosition] when given.
+ * The position is never a pointerInput key: it changes several times a second while playing, and each new key
+ * would restart the detector before a long press completes.
+ */
+private fun Modifier.holdToSeek(
+    trackUri: String, duration: Long, onSeek: (Long) -> Unit, onPreviewPosition: (Long?) -> Unit,
+    onSeekingChanged: (Boolean) -> Unit, currentPosition: (() -> Long)? = null,
+): Modifier = pointerInput(trackUri, duration) {
+    var start = 0L
+    var startX = 0f
+    var target = 0L
+    fun moveTo(x: Float) {
+        target = if (duration > 0) (start + ((x - startX) / size.width * duration).toLong()).coerceIn(0L, duration) else start
+        onPreviewPosition(target)
+    }
+    fun finish() {
+        onPreviewPosition(null)
+        onSeekingChanged(false)
+    }
+    detectDragGesturesAfterLongPress(
+        onDragStart = { offset ->
+            onSeekingChanged(true)
+            start = currentPosition?.invoke() ?: 0L
+            startX = if (currentPosition != null) offset.x else 0f
+            moveTo(offset.x)
+        },
+        onDrag = { change, _ ->
+            change.consume()
+            moveTo(change.position.x)
+        },
+        onDragEnd = {
+            if (duration > 0) onSeek(target)
+            finish()
+        },
+        onDragCancel = ::finish,
+    )
+}
+
 @Composable
-private fun WaveformProgress(position: Long, duration: Long, trackUri: String, onSeek: (Long) -> Unit, modifier: Modifier = Modifier, onPreviewPosition: (Long?) -> Unit = {}, onSeekingChanged: (Boolean) -> Unit = {}) {
+fun WaveformProgress(position: Long, duration: Long, trackUri: String, onSeek: (Long) -> Unit, modifier: Modifier = Modifier, onPreviewPosition: (Long?) -> Unit = {}, onSeekingChanged: (Boolean) -> Unit = {}) {
     val isDarkTheme = isSystemInDarkTheme()
     val activeWaveColor = MaterialTheme.colorScheme.primary
     val inactiveWaveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .32f)
     val waveformModifier = modifier
         .fillMaxWidth()
         .height(72.dp)
-        .pointerInput(duration, position) {
-            var finalPosition = position
-            detectDragGesturesAfterLongPress(
-                onDragStart = { offset ->
-                    onSeekingChanged(true)
-                    finalPosition = (offset.x / size.width * duration).toLong().coerceIn(0L, duration)
-                    onPreviewPosition(finalPosition)
-                },
-                onDrag = { change, _ ->
-                    change.consume()
-                    if (duration > 0) {
-                        finalPosition = (change.position.x / size.width * duration).toLong().coerceIn(0L, duration)
-                        onPreviewPosition(finalPosition)
-                    }
-                },
-                onDragEnd = {
-                    onSeek(finalPosition)
-                    onPreviewPosition(null)
-                    onSeekingChanged(false)
-                },
-                onDragCancel = {
-                    onPreviewPosition(null)
-                    onSeekingChanged(false)
-                },
-            )
-        }
+        .holdToSeek(trackUri, duration, onSeek, onPreviewPosition, onSeekingChanged)
         .pointerInput(duration) {
             detectTapGestures { offset ->
                 if (duration > 0) {

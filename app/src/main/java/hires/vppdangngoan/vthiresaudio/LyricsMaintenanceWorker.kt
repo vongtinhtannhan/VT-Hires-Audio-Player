@@ -44,12 +44,13 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
     private suspend fun downloadMissingLyrics(): Data {
         val misses = LyricsMissCache(applicationContext)
         val chain = LyricsProviders.chain(applicationContext)
+        val providers = LyricsProviders.settings(applicationContext).filter { it.second }.map { it.first }
         try {
             return processLibrary(false, "download") { track ->
                 val db = MusicDatabaseProvider.get(applicationContext)
                 val artist = track.artistName ?: track.albumArtist
                 val seconds = track.durationMs?.div(1000L)?.toInt()
-                val query = LyricsMissCache.query(track.title, artist, seconds)
+                val query = LyricsMissCache.query(track.title, artist, seconds, providers)
                 if (misses.recentlyMissed(track.uri, query)) return@processLibrary false
                 val answer = chain.findChecked(LyricsRequest(track.uri, track.title, artist, seconds))
                 val result = answer.lookup?.result

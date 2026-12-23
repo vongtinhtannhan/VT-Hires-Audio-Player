@@ -52,6 +52,7 @@ internal class LyricsMissCache(context: Context, private val now: () -> Long = S
     companion object {
         const val TTL_MS = 30L * 24 * 60 * 60 * 1000
         private const val SAVE_EVERY = 50
-        fun query(title: String, artist: String?, durationSeconds: Int?) = "$title\u0001${artist.orEmpty()}\u0001${durationSeconds ?: 0}"
+        fun query(title: String, artist: String?, durationSeconds: Int?, providers: List<String>) =
+            "$title\u0001${artist.orEmpty()}\u0001${durationSeconds ?: 0}\u0001${providers.joinToString(",")}"
     }
 }

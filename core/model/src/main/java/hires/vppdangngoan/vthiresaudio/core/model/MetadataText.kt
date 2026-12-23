@@ -18,7 +18,7 @@ object MetadataText {
      */
     fun sortKey(value: String?): String {
         if (value.isNullOrBlank()) return ""
-        val decomposed = Normalizer.normalize(value.removePrefix("﻿"), Normalizer.Form.NFD)
+        val decomposed = Normalizer.normalize(value.removePrefix("\uFEFF"), Normalizer.Form.NFD)
         val out = StringBuilder(decomposed.length)
         var pendingSpace = false
         for (char in decomposed) {

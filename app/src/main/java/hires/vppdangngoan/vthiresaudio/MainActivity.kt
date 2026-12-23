@@ -357,7 +357,7 @@ class MainActivity : ComponentActivity() {
                         composable("playlist/{type}/{id}", arguments = listOf(navArgument("type") { type = NavType.StringType }, navArgument("id") { type = NavType.StringType })) { entry ->
                             val type = entry.arguments?.getString("type").orEmpty()
                             val id = entry.arguments?.getString("id").orEmpty()
-                            hires.vppdangngoan.vthiresaudio.feature.library.PlaylistDetailScreenRoute(type, id, controller, vietnamese)
+                            hires.vppdangngoan.vthiresaudio.feature.library.PlaylistDetailScreenRoute(type, id, controller, vietnamese, onDeleted = { navController.popBackStack() })
                         }
                         composable("history") { HistoryScreen() }
                         composable("favorites") { FavoritesScreen() }

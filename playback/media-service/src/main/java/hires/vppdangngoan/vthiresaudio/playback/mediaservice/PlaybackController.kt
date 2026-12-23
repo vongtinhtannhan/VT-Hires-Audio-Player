@@ -161,7 +161,6 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                         // DiagnosticLog below redacts URLs and credentials.
                         android.util.Log.e("VTPlayback", "Playback failed (${error.errorCodeName}) for ${it.currentMediaItem?.mediaId}")
                         DiagnosticLog.record(appContext, "playback", error)
-                        clientError = PlaybackPresentation.friendlyError(error.message, it.currentMediaItem?.mediaId)
                         publish(it)
                     }
                 })
@@ -549,7 +548,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             transportLabel = currentUri?.let { NavidromeStreamingSettings.transportLabel(cachedSourceType, it, player.playbackState == Player.STATE_BUFFERING) },
             outputDevice = cachedOutputDevice,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
-            errorMessage = player.playerError?.let { PlaybackPresentation.friendlyError(it.message, currentUri) } ?: clientError,
+            errorMessage = player.playerError?.let { PlaybackPresentation.friendlyError(it, currentUri) } ?: clientError,
         )
         
         if (_snapshot.value != newSnapshot) {

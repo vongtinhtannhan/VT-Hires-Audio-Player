@@ -86,6 +86,11 @@ android {
     buildFeatures {
         compose = true
     }
+    lint {
+        abortOnError = true
+        // Without this :app:lintDebug passes while a library module has errors.
+        checkDependencies = true
+    }
     sourceSets {
         // The baseline profile plugin feeds the captured profile to release only; the locally
         // installed "optimized" build must carry the same profile.

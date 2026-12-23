@@ -60,9 +60,11 @@ class PlaybackService : MediaLibraryService() {
     private var historyDuration = 0L
     private var lastHistoryWriteAt = 0L
     private var destroyed = false
-    private var recoveryUri: String? = null
-    private var recoveryAttempted = false
+    private val recovery = PlaybackRecovery()
+    /** Bumped by every new song, pause or user command: older delayed recoveries then do nothing. */
     private var recoveryGeneration = 0L
+    private var networkWaitGeneration = -1L
+    private val stablePlayback = Runnable { recovery.onStablePlayback() }
     private var replayGainTags = ReplayGainTags()
     private val eqProcessor = hires.vppdangngoan.vthiresaudio.playback.nativeaudio.PcmEqualizer()
     private var lastUsbRouteStatus = ""
@@ -247,7 +249,7 @@ class PlaybackService : MediaLibraryService() {
         prefs.registerOnSharedPreferenceChangeListener(playerPreferenceListener)
         player.repeatMode = prefs.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF)
         player.shuffleModeEnabled = prefs.getBoolean("shuffle_mode", false)
-        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_ALL).mapTo(knownAudioDeviceIds) { it.id }
+        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS or AudioManager.GET_DEVICES_INPUTS).mapTo(knownAudioDeviceIds) { it.id }
         getSystemService(AudioManager::class.java).registerAudioDeviceCallback(usbAudioCallback, Handler(Looper.getMainLooper()))
         registerReceiver(screenReceiver, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
         registerNetworkCallback()
@@ -357,10 +359,10 @@ class PlaybackService : MediaLibraryService() {
                 if (completed && sleepCompletions.completed()) sleepTimerHandler.post(sleepTimerStop)
                 listeningRule.reset(mediaItem?.mediaId)
                 recoveryGeneration++
-                recoveryUri = mediaItem?.mediaId
-                recoveryAttempted = false
                 audioSinkRecoveryAttempted = false
                 validateCurrentTrackForUsbHiFi()
+                // After an error the player is idle and a seek alone only changes the title.
+                if (player.playbackState == Player.STATE_IDLE && player.playerError != null && player.playWhenReady) player.prepare()
             }
 
             
@@ -411,6 +413,8 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                progressHandler.removeCallbacks(stablePlayback)
+                if (isPlaying) progressHandler.postDelayed(stablePlayback, PlaybackRecovery.STABLE_PLAYBACK_MS)
                 DiagnosticLog.record(applicationContext, "isPlaying", "value=$isPlaying playWhenReady=${player.playWhenReady} state=${playbackStateName(player.playbackState)} pos=${player.currentPosition}")
                 if (isPlaying) {
                     progressHandler.removeCallbacks(progressTicker)
@@ -439,29 +443,27 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                val uri = player.currentMediaItem?.mediaId
                 DiagnosticLog.record(applicationContext, "playback-error", error)
-                eventNotifier.show("playback-error", AppLanguage.text(applicationContext, "Không thể phát bài hát", "Cannot play this song"), PlaybackPresentation.friendlyError(error.message, uri), 5_000L)
-                if (uri != null && PlaybackPresentation.shouldRetry(uri, error.message) &&
-                    (recoveryUri == null || uri == recoveryUri) && !recoveryAttempted
-                ) {
-                    recoveryUri = uri
-                    recoveryAttempted = true
-                    val position = player.currentPosition.coerceAtLeast(0L)
-                    val generation = ++recoveryGeneration
-                    val resume = player.playWhenReady
-                    progressHandler.postDelayed({
-                        if (!destroyed && generation == recoveryGeneration && resume && player.playWhenReady &&
-                            ::player.isInitialized && player.currentMediaItem?.mediaId == uri) {
-                            runCatching {
-                                player.seekTo(position)
-                                player.prepare()
-                                player.play()
-                            }.onFailure { retryError ->
-                                DiagnosticLog.record(applicationContext, "playback-retry", retryError)
-                            }
-                        }
-                    }, 750L)
+                val item = player.currentMediaItem ?: return
+                val failure = PlaybackFailure.of(error)
+                val action = recovery.onError(item.mediaId, failure, wantsToPlay = player.playWhenReady, online = isOnline(),
+                    hasNext = player.mediaItemCount > 1 && player.hasNextMediaItem())
+                DiagnosticLog.record(applicationContext, "playback-recovery", "failure=$failure action=$action")
+                val message = PlaybackPresentation.friendlyError(error, item.mediaId)
+                when (action) {
+                    is PlaybackRecovery.Action.Retry -> retryCurrentSong(action.delayMs)
+                    PlaybackRecovery.Action.Skip -> {
+                        eventNotifier.show("playback-skipped", AppLanguage.text(applicationContext, "Đã bỏ qua bài không phát được", "Skipped a song that cannot play"),
+                            listOfNotNull(item.mediaMetadata.title, message).joinToString(": "), 5_000L)
+                        player.seekToNextMediaItem() // onMediaItemTransition prepares it
+                    }
+                    PlaybackRecovery.Action.WaitForNetwork -> {
+                        networkWaitGeneration = ++recoveryGeneration
+                        recovery.waitForNetwork(android.os.SystemClock.elapsedRealtime())
+                        eventNotifier.show("playback-error", AppLanguage.text(applicationContext, "Đang chờ kết nối mạng", "Waiting for the network"), message, 5_000L)
+                    }
+                    PlaybackRecovery.Action.Stop ->
+                        eventNotifier.show("playback-error", AppLanguage.text(applicationContext, "Không thể phát bài hát", "Cannot play this song"), message, 5_000L)
                 }
             }
         })
@@ -519,6 +521,25 @@ class PlaybackService : MediaLibraryService() {
         super.onDestroy()
     }
 
+    private fun isOnline(): Boolean =
+        getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
+
+    private fun retryCurrentSong(delayMs: Long) {
+        val generation = ++recoveryGeneration
+        progressHandler.postDelayed({
+            // The position survives an error, so preparing continues where the song stopped.
+            if (!destroyed && generation == recoveryGeneration && player.playWhenReady) player.prepare()
+        }, delayMs)
+    }
+
+    private fun resumeAfterNetworkReturn() {
+        if (destroyed || !::player.isInitialized || networkWaitGeneration != recoveryGeneration) return
+        if (!player.playWhenReady || player.playerError == null || !isOnline()) return
+        if (!recovery.takeNetworkWait(android.os.SystemClock.elapsedRealtime())) return
+        DiagnosticLog.record(applicationContext, "playback-recovery", "network returned, resuming at ${player.currentPosition}")
+        player.prepare()
+    }
+
     private fun registerNetworkCallback() {
         val manager = getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
@@ -532,6 +553,8 @@ class PlaybackService : MediaLibraryService() {
                 } ?: AppLanguage.text(applicationContext, "mạng", "network")
                 val previous = lastNetworkTransport
                 lastNetworkTransport = transport
+                // Give DNS and routing a moment; a failure after this has its own retries.
+                progressHandler.postDelayed({ resumeAfterNetworkReturn() }, 1_000L)
                 if (previous != null && previous != transport) eventNotifier.show("network-switch", AppLanguage.text(applicationContext, "Đã chuyển mạng", "Network changed"), AppLanguage.text(applicationContext, "$previous → $transport. Playback remote sẽ tiếp tục thử kết nối.", "$previous → $transport. Remote playback will keep reconnecting."))
             }
             override fun onLost(network: android.net.Network) {
@@ -927,6 +950,7 @@ class PlaybackService : MediaLibraryService() {
                 "package=${controller.packageName} uid=${controller.uid} command=${playerCommand} (${playerCommandName(playerCommand)})",
             )
             if (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP) service.recoveryGeneration++
+            if (playerCommand in USER_START_COMMANDS) service.recovery.onUserRequest()
             if (queueGate.shouldInvalidateForCommand(playerCommand)) {
                 invalidateQueue()
             }
@@ -1277,6 +1301,9 @@ class PlaybackService : MediaLibraryService() {
             const val LIBRARY_QUEUE_ACTION = "hires.vthiresaudio.action.PLAY_LIBRARY_QUEUE"
             const val SLEEP_TIMER_ACTION = "hires.vthiresaudio.action.SLEEP_TIMER"
             const val MEDIA_ID = "media_id"
+            val USER_START_COMMANDS = setOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             const val UPDATE_METADATA_ACTION = "hires.vthiresaudio.action.UPDATE_METADATA"
             const val VOICE_SEARCH_ACTION = "hires.vthiresaudio.action.VOICE_SEARCH"
             const val MORE_ID = "more"
