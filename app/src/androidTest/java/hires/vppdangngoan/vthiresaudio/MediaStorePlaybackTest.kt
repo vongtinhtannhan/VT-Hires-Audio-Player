@@ -136,6 +136,9 @@ class MediaStorePlaybackTest {
         val uri = android.content.ContentUris.withAppendedId(collection, requireNotNull(id)).toString()
         assertTrue("MediaStore URI is not readable: $uri", isReadablePlaybackUri(context, uri))
 
+        // The session only plays songs the library knows.
+        syntheticTrackId = hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider.get(context)
+            .trackDao().upsert(hires.vppdangngoan.vthiresaudio.core.database.TrackEntity(sourceId = 0, uri = uri, title = "MediaStore playback"))
         val controller = withContext(Dispatchers.Main) { PlaybackController(context) }
         playbackController = controller
         withContext(Dispatchers.Main) {
@@ -143,14 +146,17 @@ class MediaStorePlaybackTest {
             controller.play()
         }
 
-        repeat(30) {
-            delay(500)
+        // Stop at the first sign of playback: a short song may be over before a fixed wait ends.
+        var started = false
+        for (attempt in 0 until 75) {
+            delay(200)
             val snapshot = controller.snapshot.value
-            if (snapshot.errorMessage != null || snapshot.isPlaying || controller.progress.value.positionMs > 0L) return@repeat
+            started = snapshot.isPlaying || controller.progress.value.positionMs > 0L
+            if (started || snapshot.errorMessage != null) break
         }
         val snapshot = controller.snapshot.value
         assertNull("Media3 error: ${snapshot.errorMessage}", snapshot.errorMessage)
-        assertTrue("Audio never started or advanced", snapshot.isPlaying || controller.progress.value.positionMs > 0L)
+        assertTrue("Audio never started or advanced", started)
 
     }
 }

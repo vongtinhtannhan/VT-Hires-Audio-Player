@@ -5,9 +5,10 @@ import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import hires.vppdangngoan.vthiresaudio.core.database.LyricsEntity
-import hires.vppdangngoan.vthiresaudio.core.database.LyricsTranslationEntity
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
+import hires.vppdangngoan.vthiresaudio.core.database.saveFoundLyrics
+import hires.vppdangngoan.vthiresaudio.core.database.saveTranslation
+import hires.vppdangngoan.vthiresaudio.feature.player.LyricsLanguage
 import hires.vppdangngoan.vthiresaudio.feature.player.OfflineLyricsTranslator
 import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsProviders
 import hires.vppdangngoan.vthiresaudio.source.navidrome.LyricsRequest
@@ -23,9 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.write { runWork() }
-
-    private suspend fun runWork(): Result {
+    // Does not hold LibraryMutationGate: a run takes hours, and scans, restore or removing a source must not wait for it.
+    override suspend fun doWork(): Result {
         val mode = inputData.getString(KEY_MODE) ?: return Result.failure()
         hires.vppdangngoan.vthiresaudio.core.common.promoteToForeground(this, if (mode == MODE_DOWNLOAD) 2406 else 2407,
             if (mode == MODE_DOWNLOAD) "Đang tải lời bài hát" else "Đang dịch lời bài hát")
@@ -57,10 +57,8 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
                 val content = result?.syncedLyrics ?: result?.plainLyrics
                 // Remember only a real "no lyrics", never a lookup that could not be made.
                 if (content.isNullOrBlank()) { if (answer.complete) misses.remember(track.uri, query); false } else {
-                    val lyricId = db.lyricsDao().upsert(LyricsEntity(uri = track.uri, content = content, updatedAt = System.currentTimeMillis()))
-                    db.trackDao().setLyricsId(track.id, lyricId)
                     misses.forget(track.uri)
-                    true
+                    db.saveFoundLyrics(track.id, track.uri, content)
                 }
             }
         } finally { misses.save() }
@@ -73,14 +71,12 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
         val db = MusicDatabaseProvider.get(applicationContext)
         val lyrics = track.lyricsId?.let { db.lyricsDao().findById(it)?.content }
         if (lyrics.isNullOrBlank()) false else {
-            val source = detectLanguage(lyrics)
-            val target = if (source == "vi") "en" else preferredLanguage.trim().lowercase().ifBlank { "vi" }
+            val source = LyricsLanguage.detect(lyrics)
+            val target = LyricsLanguage.target(source, preferredLanguage)
+            if (source == null || target == null) return@processLibrary false
             val existing = db.lyricsTranslationDao().findByTrackIdAndLanguage(track.id, target)
             if (!force && !existing?.content.isNullOrBlank()) true else {
-                db.lyricsTranslationDao().replaceAfterSuccess(track.id, target) {
-                    translator.translateLrc(lyrics, source, target).getOrThrow()
-                }
-                true
+                db.saveTranslation(track.id, target, translator.translateLrc(lyrics, source, target).getOrThrow())
             }
         }
     }
@@ -132,11 +128,6 @@ class LyricsMaintenanceWorker(context: Context, parameters: WorkerParameters) : 
     private fun summary(done: Int, success: Int, failed: Int, total: Int) = workDataOf(
         KEY_DONE to done, KEY_TOTAL to total, KEY_SUCCESS to success, KEY_FAILED to failed
     )
-
-    private fun detectLanguage(text: String): String {
-        val vietnameseMarks = Regex("[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]", RegexOption.IGNORE_CASE)
-        return if (vietnameseMarks.containsMatchIn(text)) "vi" else "en"
-    }
 
     companion object {
         const val UNIQUE_DOWNLOAD = "lyrics-download-missing"

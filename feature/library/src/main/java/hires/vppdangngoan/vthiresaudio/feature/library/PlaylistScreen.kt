@@ -47,6 +47,7 @@ import hires.vppdangngoan.vthiresaudio.core.database.M3u8
 import hires.vppdangngoan.vthiresaudio.core.database.PlaylistEntity
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
 import hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore
+import hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels
 import hires.vppdangngoan.vthiresaudio.core.database.AutoPlaylistSummary
 import hires.vppdangngoan.vthiresaudio.core.database.asDomain
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
@@ -72,6 +73,8 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
         }
     }
 
+    val playlistSummaryRows by remember(dao) { dao.observeSummaries() }.collectAsStateWithLifecycle(emptyList())
+    val playlistSummaries = remember(playlistSummaryRows) { playlistSummaryRows.associateBy { it.playlistId } }
     val mostPlayed by trackDao.observeMostPlayed().collectAsStateWithLifecycle(emptyList())
     val recentlyAdded by trackDao.observeRecentlyAdded().collectAsStateWithLifecycle(emptyList())
     // Rows only show a count and one cover, so aggregate in SQL instead of loading whole groups.
@@ -140,8 +143,8 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                     Text("PLAYLIST CỦA TÔI", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(start = 18.dp, top = 24.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.primary)
                 }
                 items(playlists, key = { it.id }) { playlist ->
-                    val playlistTracks by dao.observeTracks(playlist.id).collectAsStateWithLifecycle(emptyList())
-                    AutoPlaylistRow(playlist.name, playlistTracks.size, playlistTracks.firstOrNull()?.artworkId) {
+                    val summary = playlistSummaries[playlist.id]
+                    AutoPlaylistRow(playlist.name, summary?.trackCount ?: 0, summary?.artworkId) {
                         navController?.navigate("playlist/custom/${playlist.id}")
                     }
                 }
@@ -164,8 +167,8 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                     Text("PLAYLIST CỦA TÔI", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(start = 18.dp, top = 24.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.primary)
                 }
                 items(playlists, key = { it.id }) { playlist ->
-                    val playlistTracks by dao.observeTracks(playlist.id).collectAsStateWithLifecycle(emptyList())
-                    AutoPlaylistRow(playlist.name, playlistTracks.size, playlistTracks.firstOrNull()?.artworkId) {
+                    val summary = playlistSummaries[playlist.id]
+                    AutoPlaylistRow(playlist.name, summary?.trackCount ?: 0, summary?.artworkId) {
                         navController?.navigate("playlist/custom/${playlist.id}")
                     }
                 }
@@ -178,14 +181,8 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
 private fun AutoPlaylistRow(name: String, count: Int, artworkId: Long?, onClick: () -> Unit) {
     val context = LocalContext.current
     val database = remember(context) { MusicDatabaseProvider.get(context) }
-    val artworkBytes by produceState(initialValue = null as ByteArray?, key1 = artworkId) {
-        this.value = if (artworkId != null) withContext(Dispatchers.IO) {
-            ArtworkFileStore.thumbnailBytes(database.artworkDao().findById(artworkId))
-        } else null
-    }
-    val artwork = produceState<android.graphics.Bitmap?>(initialValue = null, key1 = artworkBytes) {
-        this.value = withContext(Dispatchers.Default) { BoundedArtworkDecoder.decode(artworkBytes, 1024) }
-    }.value
+    // Coil decodes at the size of the row and keeps the result; no full-size bitmap per row.
+    val artwork by produceState(ArtworkModels.cached(artworkId), artworkId) { value = ArtworkModels.load(database.artworkDao(), artworkId) }
 
     val rowShape = RoundedCornerShape(18.dp)
     Row(
@@ -200,8 +197,8 @@ private fun AutoPlaylistRow(name: String, count: Int, artworkId: Long?, onClick:
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (artwork != null) {
-            androidx.compose.foundation.Image(
-                bitmap = artwork.asImageBitmap(),
+            coil3.compose.AsyncImage(
+                model = artwork,
                 contentDescription = null,
                 modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
                 contentScale = ContentScale.Crop

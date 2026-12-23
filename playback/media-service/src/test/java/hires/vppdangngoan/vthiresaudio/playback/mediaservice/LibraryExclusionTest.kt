@@ -153,6 +153,7 @@ class LibraryExclusionTest {
             hires.vppdangngoan.vthiresaudio.core.database.MIGRATION_14_15.migrate(migrated)
             hires.vppdangngoan.vthiresaudio.core.database.MIGRATION_15_16.migrate(migrated)
             hires.vppdangngoan.vthiresaudio.core.database.MIGRATION_16_17.migrate(migrated)
+            hires.vppdangngoan.vthiresaudio.core.database.MIGRATION_17_18.migrate(migrated)
             val fresh = expected.openHelper.writableDatabase
             assertEquals(TableInfo.read(fresh, "tracks"), TableInfo.read(migrated, "tracks"))
             assertEquals(TableInfo.read(fresh, "library_exclusions"), TableInfo.read(migrated, "library_exclusions"))

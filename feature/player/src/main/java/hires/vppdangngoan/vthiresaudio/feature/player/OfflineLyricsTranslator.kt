@@ -61,6 +61,11 @@ class OfflineLyricsTranslator(private val reuse: Boolean = false) : AutoCloseabl
         translators.clear()
     }
 
+    companion object {
+        /** Languages the translator can produce, as language codes. */
+        fun supportedLanguages(): List<String> = TranslateLanguage.getAllLanguages()
+    }
+
     private suspend fun <T> awaitTask(task: com.google.android.gms.tasks.Task<T>): T = suspendCancellableCoroutine { continuation ->
         task.addOnSuccessListener { if (continuation.isActive) continuation.resume(it) }
             .addOnFailureListener { if (continuation.isActive) continuation.resumeWith(Result.failure(it)) }

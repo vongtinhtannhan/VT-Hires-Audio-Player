@@ -32,7 +32,7 @@ class LibraryExclusionUiTest {
         fixture.writeText("Library exclusion test: this file must not be deleted")
         val source = database.musicSourceDao().upsert(MusicSourceEntity(name = "Exclusion test", type = "test", rootUri = Uri.fromFile(fixture).toString()))
         sourceId = source
-        trackId = database.trackDao().upsert(TrackEntity(sourceId = source, uri = Uri.fromFile(fixture).toString(), title = title, folder = folder, isFavorite = true, playCount = 7))
+        trackId = database.trackDao().upsert(TrackEntity(sourceId = source, uri = Uri.fromFile(fixture).toString(), title = title, folder = folder, folderPath = "/$folder", isFavorite = true, playCount = 7))
         Unit
     }
 

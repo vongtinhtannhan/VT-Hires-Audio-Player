@@ -41,7 +41,7 @@ object UserDataBackup {
             put(JSONObject().put("name", playlist.name).put("tracks", JSONArray(playlistEntries[playlist.id].orEmpty().map { it.trackUri })))
         } })
         val roots = db.musicSourceDao().getAll().associateBy { it.id }
-        root.put("exclusions", JSONArray().apply { db.libraryExclusionDao().getAll().forEach { rule ->
+        root.put("exclusions", JSONArray().apply { db.libraryExclusionDao().getAll().filter { it.kind == "track" || it.kind == "folder" }.forEach { rule ->
             roots[rule.sourceId]?.let { source -> put(JSONObject().put("sourceRoot", source.rootUri).put("kind", rule.kind).put("key", rule.key).put("label", rule.label)) }
         } })
         root.put("extraSettings", BackupSettings.export(context))

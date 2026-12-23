@@ -94,7 +94,11 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
         return client(config).use { remote ->
             val generation = System.currentTimeMillis()
             database.trackDao().clearSeen(config.sourceId)
-            val knownUris = database.trackDao().scanSnapshot(config.sourceId).mapTo(HashSet()) { it.uri }
+            // Two queries up front replace two per file: what the library knows about this source and
+            // which of its covers can still be shown.
+            val known = database.trackDao().scanSnapshot(config.sourceId).associateBy { it.uri }
+            val readableArtwork = database.artworkDao().filesForSource(config.sourceId).filter { it.isReadable() }.mapTo(HashSet()) { it.id }
+            val knownUris = known.keys.toSet()
             val entries = remote.list()
             val audio = entries.filter { !it.directory && it.path.substringAfterLast('.', "").lowercase() in audioExtensions }
             // An unmounted NAS volume lists successfully but empty; never treat that as deletion.
@@ -117,14 +121,8 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
             val scanStartedAt = android.os.SystemClock.elapsedRealtime()
             suspend fun reportProgress(index: Int, current: String) {
                 val completed = index + 1
-                val elapsedSeconds = ((android.os.SystemClock.elapsedRealtime() - scanStartedAt) / 1000).coerceAtLeast(1)
-                val perSecond = completed / elapsedSeconds
-                val remainingSeconds = if (perSecond > 0) (audio.size - completed) / perSecond else 0
-                val detail = buildString {
-                    append(current)
-                    append(" · ").append(perSecond).append(" bài/giây")
-                    if (remainingSeconds > 0) append(" · còn ").append(formatDuration(remainingSeconds))
-                }
+                val rate = scanRateText(completed, audio.size, android.os.SystemClock.elapsedRealtime() - scanStartedAt)
+                val detail = if (rate.isEmpty()) current else "$current · $rate"
                 progress(RemoteScanProgress(completed, audio.size, imported, skipped, detail))
             }
             // Each write re-runs every observed query, so rows and "seen" markers go in batches.
@@ -142,10 +140,7 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                 while (isPaused()) delay(400)
                 val uri = "${config.type.lowercase()}://${config.sourceId}/${entry.path.trimStart('/')}"
                 pendingSeen += ScanSeenEntity(config.sourceId, uri, generation)
-                val existing = database.trackDao().findBySourceUri(config.sourceId, uri)
-                val artworkReady = existing?.artworkId?.let { artworkId ->
-                    database.artworkDao().findById(artworkId)?.let { artwork -> ArtworkFileStore.displayModel(artwork) != null }
-                } ?: false
+                val stored = known[uri]
                 var ancestor = entry.path.substringBeforeLast('/', "")
                 var unknownSidecars = false
                 val fingerprintText = buildString {
@@ -157,12 +152,13 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
                     }
                 }
                 val fingerprint = fingerprintText.takeUnless { unknownSidecars }
-                if (existing != null && existing.matchesScanFingerprint(entry.size, entry.modified, fingerprint) &&
-                    (existing.artworkId == null || artworkReady)) {
+                if (stored != null && stored.matchesScanFingerprint(entry.size, entry.modified, fingerprint) &&
+                    (stored.artworkId == null || stored.artworkId in readableArtwork)) {
                     skipped++
                     reportProgress(index, entry.path.substringAfterLast('/'))
                     return@forEachIndexed
                 }
+                val existing = if (stored == null) null else database.trackDao().findBySourceUri(config.sourceId, uri)
                 // Rest only before real network reads; unchanged files above cost no sleep.
                 if (slowMode && !bulkMode) delay(35)
                 val job = currentCoroutineContext()[kotlinx.coroutines.Job]
@@ -313,12 +309,22 @@ class RemoteMusicScanner(private val context: Context, private val database: Mus
         const val MAX_ARTWORK_BYTES = 32 * 1024 * 1024
         /** Định dạng quét thấy nhưng ExoPlayer chưa decode được — bỏ qua kèm log thay vì import rồi lỗi phát. */
         val UNSUPPORTED_FORMATS = setOf("dsf", "dff", "ape", "wma", "aiff", "aif")
-        fun formatDuration(seconds: Long): String = when {
-            seconds >= 3600 -> "${seconds / 3600}g ${(seconds % 3600) / 60}p"
-            seconds >= 60 -> "${seconds / 60}p"
-            else -> "${seconds}s"
-        }
     }
+}
+
+/** "0.4 bài/giây · còn 25p"; empty during the first second, when a rate would be a guess. */
+internal fun scanRateText(completed: Int, total: Int, elapsedMs: Long): String {
+    if (elapsedMs < 1_000 || completed <= 0) return ""
+    val perSecond = completed * 1000.0 / elapsedMs
+    val rate = if (perSecond >= 10) "%.0f".format(Locale.ROOT, perSecond) else "%.1f".format(Locale.ROOT, perSecond)
+    val seconds = ((total - completed) / perSecond).toLong()
+    val left = when {
+        seconds <= 0 -> ""
+        seconds >= 3600 -> " · còn ${seconds / 3600}g ${(seconds % 3600) / 60}p"
+        seconds >= 60 -> " · còn ${seconds / 60}p"
+        else -> " · còn ${seconds}s"
+    }
+    return "$rate bài/giây$left"
 }
 
 private class WebDavClient(private val appContext: Context, private val config: RemoteSourceConfig) : RemoteClient {

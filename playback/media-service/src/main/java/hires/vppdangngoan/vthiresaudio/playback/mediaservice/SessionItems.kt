@@ -20,3 +20,19 @@ internal suspend fun resolveLibraryMediaItems(
             .setIsPlayable(true).setIsBrowsable(false).build()).build().withQueueIdentity()
     }
 }
+
+/** Extra player buttons for car screens and the media notification. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun sessionButtons(context: android.content.Context, favorite: Boolean, shuffle: Boolean, favoriteAction: String, shuffleAction: String): List<androidx.media3.session.CommandButton> {
+    fun button(icon: Int, action: String, vi: String, en: String) = androidx.media3.session.CommandButton.Builder(icon)
+        .setDisplayName(hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, vi, en))
+        .setSessionCommand(androidx.media3.session.SessionCommand(action, android.os.Bundle.EMPTY))
+        .setSlots(androidx.media3.session.CommandButton.SLOT_OVERFLOW)
+        .build()
+    return listOf(
+        if (favorite) button(androidx.media3.session.CommandButton.ICON_HEART_FILLED, favoriteAction, "Bỏ yêu thích", "Remove from favorites")
+        else button(androidx.media3.session.CommandButton.ICON_HEART_UNFILLED, favoriteAction, "Yêu thích", "Add to favorites"),
+        if (shuffle) button(androidx.media3.session.CommandButton.ICON_SHUFFLE_ON, shuffleAction, "Tắt phát ngẫu nhiên", "Turn shuffle off")
+        else button(androidx.media3.session.CommandButton.ICON_SHUFFLE_OFF, shuffleAction, "Phát ngẫu nhiên", "Shuffle"),
+    )
+}

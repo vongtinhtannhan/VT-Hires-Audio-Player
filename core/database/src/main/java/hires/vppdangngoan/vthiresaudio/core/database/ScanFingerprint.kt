@@ -13,6 +13,9 @@ data class ScanSnapshotRow(
     val metadataVersion: Int,
     val title: String,
     val artworkId: Long?,
+    val id: Long = 0,
+    val folder: String? = null,
+    val folderPath: String? = null,
 )
 
 /** Same rule as [TrackEntity.matchesScanFingerprint], for the lightweight rescan snapshot. */

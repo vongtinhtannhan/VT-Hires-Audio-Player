@@ -38,7 +38,7 @@ class NavidromeSyncWorker(context: Context, params: WorkerParameters) : Coroutin
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             DiagnosticLog.record(applicationContext, "navidrome-sync", error)
-            if (error.hasCause<UnknownHostException>() && runAttemptCount < 3) Result.retry()
+            if (runAttemptCount < hires.vppdangngoan.vthiresaudio.source.navidrome.MAX_NETWORK_RETRIES && hires.vppdangngoan.vthiresaudio.source.navidrome.isTemporaryNetworkError(error)) Result.retry()
             else Result.failure(workDataOf(KEY_ERROR to readableError(error)))
         }
     }

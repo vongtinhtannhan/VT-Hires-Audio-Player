@@ -3,17 +3,30 @@
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import hires.vppdangngoan.vthiresaudio.core.model.MetadataText
 
 @Entity(tableName = "music_sources")
 data class MusicSourceEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val type: String, val rootUri: String)
 
 @Entity(tableName = "artists", indices = [Index(value = ["name"], unique = true)])
-data class ArtistEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String)
+data class ArtistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    /** [MetadataText.sortKey] of the name; computed here so no caller can forget it. */
+    @androidx.room.ColumnInfo(defaultValue = "''") val nameSort: String = MetadataText.sortKey(name),
+)
 
 @Entity(tableName = "albums", indices = [Index(value = ["title", "artistId"], unique = true)])
-data class AlbumEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title: String, val artistId: Long? = null, val year: Int? = null)
+data class AlbumEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val artistId: Long? = null,
+    val year: Int? = null,
+    /** [MetadataText.sortKey] of the title, for sorting and for finding songs by album name. */
+    @androidx.room.ColumnInfo(defaultValue = "''") val titleSort: String = MetadataText.sortKey(title),
+)
 
-@Entity(tableName = "tracks", indices = [Index(value = ["sourceId", "uri"], unique = true), Index("uri"), Index(value = ["isExcluded", "titleSort"]), Index("albumId"), Index("artistId"), Index("artworkId"), Index("lyricsId"), Index("folder"), Index("scanGeneration"), Index("qualityCategory"),
+@Entity(tableName = "tracks", indices = [Index(value = ["sourceId", "uri"], unique = true), Index("uri"), Index(value = ["isExcluded", "titleSort"]), Index("albumId"), Index("artistId"), Index("artworkId"), Index("lyricsId"), Index("folderPath"), Index("scanGeneration"), Index("qualityCategory"),
     // Home: "most played", "recently added" / "unplayed" and the favourites preview.
     Index(value = ["isExcluded", "playCount", "lastPlayedAt"]), Index(value = ["isExcluded", "dateAdded"]), Index(value = ["isFavorite", "titleSort"])])
 data class TrackEntity(
@@ -56,6 +69,8 @@ data class TrackEntity(
     @androidx.room.ColumnInfo(defaultValue = "''") val titleSort: String = "",
     /** Sort keys of title, artist, album artist, genre and year, for diacritic-insensitive search. */
     @androidx.room.ColumnInfo(defaultValue = "''") val searchKey: String = "",
+    /** Folder inside the source, the key of folder groups and hide rules; see [folderPathFromUri]. */
+    val folderPath: String? = null,
 )
 
 /** Staging table used by scanners. Keeping scan bookkeeping out of tracks avoids
@@ -68,7 +83,14 @@ data class ScanSeenEntity(
 )
 
 @Entity(tableName = "playlists")
-data class PlaylistEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val createdAt: Long = 0, val updatedAt: Long = 0)
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    /** [MetadataText.sortKey] of the name. */
+    @androidx.room.ColumnInfo(defaultValue = "''") val nameSort: String = MetadataText.sortKey(name),
+)
 
 @Entity(tableName = "playlist_tracks", primaryKeys = ["playlistId", "trackId"])
 data class PlaylistTrackEntity(val playlistId: Long, val trackId: Long, val position: Int)

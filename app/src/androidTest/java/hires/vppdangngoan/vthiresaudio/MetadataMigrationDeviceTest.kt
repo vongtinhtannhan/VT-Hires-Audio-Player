@@ -49,7 +49,7 @@ class MetadataMigrationDeviceTest {
             execSQL("INSERT INTO playback_history(id,trackId,playedAt,positionMs,completed) VALUES (3,7,100,500,0)")
         }
         helper.close()
-        val db = Room.databaseBuilder(context, MusicDatabase::class.java, name).addMigrations(MIGRATION_12_13).build()
+        val db = Room.databaseBuilder(context, MusicDatabase::class.java, name).addMigrations(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18).build()
         try {
             val track = db.trackDao().findByUri("migration-song")!!
             assertEquals(7L, track.id)

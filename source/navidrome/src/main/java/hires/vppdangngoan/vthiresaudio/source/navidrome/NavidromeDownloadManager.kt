@@ -30,7 +30,7 @@ class NavidromeDownloadManager internal constructor(private val cacheDirectory: 
         val remoteId = NavidromeIdentity.remoteId(server, username, identity)
         val request = Request.Builder().url(navidromeStreamUrl(server, username, password, remoteId)).build()
         NavidromeHttp.downloadClient.newCall(request).useCancellable { response ->
-            check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
+            if (!response.isSuccessful) throw HttpStatusException(response.code, "Download failed: HTTP ${response.code}")
             val body = response.body ?: error("Empty response")
             writeCacheFile(target, maxBytes) { body.byteStream() }
             File(target.path + ".original").writeText("raw-v1:${target.length()}")
@@ -45,7 +45,7 @@ class NavidromeDownloadManager internal constructor(private val cacheDirectory: 
         val temp = File.createTempFile(target.name, ".part", directory)
         val request = Request.Builder().url(navidromeCoverUrl(server, username, password, coverArtId)).build()
         NavidromeHttp.client.newCall(request).useCancellable { response ->
-            check(response.isSuccessful) { "Artwork download failed: HTTP ${response.code}" }
+            if (!response.isSuccessful) throw HttpStatusException(response.code, "Artwork download failed: HTTP ${response.code}")
             response.body?.byteStream()?.use { input -> temp.outputStream().use { output -> input.copyTo(output); output.fd.sync() } } ?: error("Empty artwork response")
         }
         try {

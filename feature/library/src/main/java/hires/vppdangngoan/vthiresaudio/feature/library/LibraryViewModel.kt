@@ -7,7 +7,9 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.cachedIn
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
+import hires.vppdangngoan.vthiresaudio.core.database.LibraryFolderRef
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
+import hires.vppdangngoan.vthiresaudio.core.database.forDisplay
 import hires.vppdangngoan.vthiresaudio.core.database.throttleLatest
 import kotlinx.coroutines.flow.*
 
@@ -33,9 +35,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val groupKind = MutableStateFlow("folder")
     val groups = combine(filter, groupKind) { selected, kind -> selected to kind }
         .flatMapLatest { (selected, kind) -> dao.observeLibraryGroups(kind, selected.source, selected.quality, selected.query)
-            .throttleLatest(750).map { LibraryGroupResult(kind, selected, it) } }
-    suspend fun folderTracks(folder: String, selected: LibraryFilter): List<TrackEntity> =
-        dao.filteredFolderTracks(folder, selected.source, selected.quality, selected.query)
+            .throttleLatest(750).map { rows ->
+                val sources = if (kind == "folder") database.musicSourceDao().getAll().associate { it.id to it.name } else emptyMap()
+                LibraryGroupResult(kind, selected, rows.forDisplay(kind, sources))
+            }.flowOn(kotlinx.coroutines.Dispatchers.Default) }
+
+    /** [key] is the folder group's key (source and path), not its display name. */
+    suspend fun folderTracks(key: String, selected: LibraryFilter): List<TrackEntity> =
+        LibraryFolderRef.parse(key)?.let { dao.filteredFolderTracks(it.sourceId, it.path, selected.source, selected.quality, selected.query) }.orEmpty()
     private val buckets = filter.flatMapLatest { dao.observeFilteredLetterBuckets(it.source, it.quality, it.query).throttleLatest(750) }
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
     val filteredSongCount = buckets.map { rows -> rows.sumOf { it.count } }.distinctUntilChanged()

@@ -15,7 +15,7 @@ class NavidromeDownloadWorker(context: android.content.Context, params: WorkerPa
         val saved = NavidromeCredentialVault.load(applicationContext)
         if (saved.server.isBlank() || saved.username.isBlank() || saved.password.isBlank()) return Result.failure()
         return runCatching { NavidromeDownloadManager(applicationContext).download(saved.server, saved.username, saved.password, trackId, title, artist, album); Result.success() }
-            .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; if (runAttemptCount < 3) Result.retry() else Result.failure() }
+            .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; if (runAttemptCount < MAX_NETWORK_RETRIES && isTemporaryNetworkError(it)) Result.retry() else Result.failure() }
     }
     companion object { const val KEY_TRACK_ID = "track_id"; const val KEY_TITLE = "title"; const val KEY_ARTIST = "artist"; const val KEY_ALBUM = "album" }
 }
@@ -23,6 +23,7 @@ class NavidromeDownloadWorker(context: android.content.Context, params: WorkerPa
 fun enqueueNavidromeDownload(context: android.content.Context, trackId: String, title: String = trackId, artist: String? = null, album: String? = null) {
     val request = androidx.work.OneTimeWorkRequestBuilder<NavidromeDownloadWorker>()
         .setInputData(androidx.work.workDataOf(NavidromeDownloadWorker.KEY_TRACK_ID to trackId, NavidromeDownloadWorker.KEY_TITLE to title, NavidromeDownloadWorker.KEY_ARTIST to artist, NavidromeDownloadWorker.KEY_ALBUM to album))
+        .let { waitForNetwork(it) }
         .build()
     androidx.work.WorkManager.getInstance(context).enqueueUniqueWork("navidrome-download-$trackId", androidx.work.ExistingWorkPolicy.KEEP, request)
 }

@@ -91,6 +91,7 @@ fun NavidromeSettingsScreen(modifier: Modifier = Modifier) {
             store.save(safeServer, username.trim(), password)
             val request = OneTimeWorkRequestBuilder<NavidromeSyncWorker>()
                 .setInputData(workDataOf(NavidromeSyncWorker.KEY_SERVER to safeServer, NavidromeSyncWorker.KEY_USERNAME to username.trim()))
+                .let { hires.vppdangngoan.vthiresaudio.source.navidrome.waitForNetwork(it) }
                 .build()
             TaskControl.setPaused(context, TaskControl.NAVIDROME, false)
             workManager.enqueueUniqueWork(NavidromeSyncWorker.UNIQUE_WORK, ExistingWorkPolicy.REPLACE, request)

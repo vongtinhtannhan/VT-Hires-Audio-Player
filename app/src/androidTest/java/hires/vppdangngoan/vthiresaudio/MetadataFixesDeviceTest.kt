@@ -129,7 +129,7 @@ class MetadataFixesDeviceTest {
             val track = db.trackDao().findBySourceUri(requireNotNull(sourceId), uri)!!
             assertEquals("Đặng Thái Sơn", track.title)
             assertEquals("Hòa Minzy", track.artistName)
-            assertEquals(1, track.metadataVersion)
+            assertEquals(hires.vppdangngoan.vthiresaudio.core.model.MetadataText.VERSION, track.metadataVersion)
             assertTrue("Must not download a 5 GiB music body for tags", server.audioBytes.get() < 4L * 1024 * 1024)
             val before = server.audioBytes.get()
             withContext(Dispatchers.IO) { scanner.scan(config, slowMode = false) { } }

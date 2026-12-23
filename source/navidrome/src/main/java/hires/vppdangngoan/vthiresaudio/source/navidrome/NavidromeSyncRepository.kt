@@ -121,6 +121,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
             }
             val changed = ArrayList<TrackEntity>(songs.size)
             val seen = ArrayList<ScanSeenEntity>(songs.size)
+            val moved = ArrayList<hires.vppdangngoan.vthiresaudio.core.database.TrackFolder>()
             for (track in songs) {
                 while (isPaused()) delay(400)
                 val trackTitle = track.title?.takeIf { it.isNotBlank() }
@@ -134,7 +135,13 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                 val unchanged = existing != null && existing.sidecarFingerprint == fingerprint &&
                     existing.albumId == albumId && (existing.artworkId != null || artworkId == null) &&
                     existing.playCount >= (track.playCount ?: 0)
-                if (unchanged) { imported.incrementAndGet(); continue }
+                val folderPath = track.path?.takeIf { '/' in it }?.let { hires.vppdangngoan.vthiresaudio.core.database.folderPathOf(it.substringBeforeLast('/')) }
+                if (unchanged) {
+                    // Rows from before folders had a path get it without counting as changed.
+                    if (folderPath != null && existing.folderPath != folderPath)
+                        moved += hires.vppdangngoan.vthiresaudio.core.database.TrackFolder(existing.id, folderPath.substringAfterLast('/').ifBlank { existing.folder }, folderPath)
+                    imported.incrementAndGet(); continue
+                }
                 report(NavidromeSyncProgress("syncing", albumIndex + 1, remoteAlbums.size, imported.get(), albumTitle, trackTitle, coverCount.get(), lyricCount.get()))
                 // Lyrics are looked up for new or changed files only, after every album is stored, so
                 // the library fills at database speed instead of one lyric request per song. Until the
@@ -173,6 +180,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
                     modifiedAt = parseDate(track.created) ?: 0,
                     scanGeneration = generation,
                     folder = track.path?.substringBeforeLast('/', "")?.substringAfterLast('/')?.ifBlank { null },
+                    folderPath = folderPath,
                     qualityCategory = computeQualityCategory(
                         codec = track.suffix?.uppercase() ?: track.contentType?.substringAfter('/'),
                         bitDepth = track.bitDepth,
@@ -186,6 +194,7 @@ class NavidromeSyncRepository(private val database: MusicDatabase, private val c
             // One transaction per album: observers refresh once per album, not once per song.
             database.withTransaction {
                 if (changed.isNotEmpty()) database.trackDao().upsertAll(changed, preserveUserData = true)
+                if (moved.isNotEmpty()) database.trackDao().updateFolders(moved)
                 database.trackDao().recordSeenBatch(seen)
             }
             }

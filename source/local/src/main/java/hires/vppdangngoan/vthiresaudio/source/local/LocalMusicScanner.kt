@@ -44,6 +44,10 @@ class LocalMusicScanner(
         slowMode: Boolean = true,
         onProgress: suspend (scanned: Int, imported: Int) -> Unit = { _, _ -> },
         onFailed: suspend (uri: String) -> Unit = { },
+        /** Folder of a file that [shouldSkip] left unread, so its stored folder can follow without a re-read. */
+        onFolder: suspend (uri: String, folder: String?, folderPath: String) -> Unit = { _, _, _ -> },
+        /** Asked only for MediaStore files that are ringtones, recordings or very short; true leaves the file out. */
+        skipSound: suspend (uri: String) -> Boolean = { false },
     ): ScanResult {
         if (treeUri.scheme == MEDIASTORE_SCHEME) {
             return scanMediaStore(
@@ -61,6 +65,8 @@ class LocalMusicScanner(
                 slowMode = slowMode,
                 onProgress = onProgress,
                 onFailed = onFailed,
+                onFolder = onFolder,
+                skipSound = skipSound,
             )
         }
         val rootNode = rootNode(treeUri) ?: return ScanResult(0, 0, 0, 1)
@@ -105,6 +111,7 @@ class LocalMusicScanner(
                     onCurrentFile(file.name ?: file.uri.lastPathSegment.orEmpty())
                     val fingerprint = directoryFingerprints[file.parentKey]
                     if (shouldSkip(file.uri.toString(), file.size, file.lastModified, fingerprint)) {
+                        onFolder(file.uri.toString(), file.parentName, file.folderPath)
                         val current = scanned.incrementAndGet()
                         if (current % 8 == 0 || current == files.size) onProgress(current, imported.get())
                         return@withPermit
@@ -135,17 +142,25 @@ class LocalMusicScanner(
         /** [key] of the containing directory, and its name (the track's folder). */
         val parentKey: String?,
         val parentName: String?,
-    ) { val key: String get() = uri.toString() }
+        /** Path of the containing directory below the scanned root. */
+        val parentPath: String,
+    ) {
+        val key: String get() = uri.toString()
+        /** Path of this node below the scanned root; the root itself is empty. */
+        val path: String get() = if (parentKey == null) "" else "$parentPath/${name.orEmpty()}"
+        val folderPath: String get() = hires.vppdangngoan.vthiresaudio.core.database.folderPathFromUri(key)
+            ?: hires.vppdangngoan.vthiresaudio.core.database.folderPathOf(parentPath)
+    }
 
     private fun rootNode(treeUri: Uri): ScanNode? {
         if (treeUri.scheme == "file") {
             val path = treeUri.path ?: return null
             val dir = java.io.File(path)
-            return ScanNode(Uri.fromFile(dir), dir.name, true, 0L, 0L, null, null)
+            return ScanNode(Uri.fromFile(dir), dir.name, true, 0L, 0L, null, null, "")
         }
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return null
         check(root.exists() && root.isDirectory && root.canRead()) { "Cannot read scan directory: ${root.uri}" }
-        return ScanNode(root.uri, root.name, true, 0L, 0L, null, null)
+        return ScanNode(root.uri, root.name, true, 0L, 0L, null, null, "")
     }
 
     /** All children in a single ContentResolver query (or one File listing), never per-file lookups. */
@@ -154,7 +169,7 @@ class LocalMusicScanner(
             val dir = java.io.File(requireNotNull(directory.uri.path))
             check(dir.isDirectory && dir.canRead()) { "Cannot read scan directory: ${dir.path}" }
             val children = dir.listFiles() ?: error("Directory listing unavailable: ${dir.path}")
-            return children.map { ScanNode(Uri.fromFile(it), it.name, it.isDirectory, it.length(), it.lastModified(), directory.key, directory.name) }
+            return children.map { ScanNode(Uri.fromFile(it), it.name, it.isDirectory, it.length(), it.lastModified(), directory.key, directory.name, directory.path) }
         }
         val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
             directory.uri, android.provider.DocumentsContract.getDocumentId(directory.uri))
@@ -183,6 +198,7 @@ class LocalMusicScanner(
                     lastModified = if (it.isNull(4)) 0L else it.getLong(4),
                     parentKey = directory.key,
                     parentName = directory.name,
+                    parentPath = directory.path,
                 )
             }
         }
@@ -195,7 +211,10 @@ class LocalMusicScanner(
         val size: Long,
         val modifiedAt: Long,
         val folder: String?,
+        val folderPath: String?,
         val albumId: Long?,
+        /** A ringtone, notification, alarm, podcast or recording, or shorter than [MIN_MUSIC_MS]. */
+        val notMusic: Boolean,
     )
 
     /** Scan shared internal storage and mounted USB through Android's supported API. */
@@ -214,6 +233,8 @@ class LocalMusicScanner(
         slowMode: Boolean,
         onProgress: suspend (scanned: Int, imported: Int) -> Unit,
         onFailed: suspend (uri: String) -> Unit,
+        onFolder: suspend (uri: String, folder: String?, folderPath: String) -> Unit,
+        skipSound: suspend (uri: String) -> Boolean,
     ): ScanResult = withContext(Dispatchers.IO) {
         val collection = if (Build.VERSION.SDK_INT >= 29) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -226,8 +247,10 @@ class LocalMusicScanner(
             add(MediaStore.Audio.Media.SIZE)
             add(MediaStore.Audio.Media.DATE_MODIFIED)
             add(MediaStore.Audio.Media.ALBUM_ID)
-            if (Build.VERSION.SDK_INT >= 29) add(MediaStore.Audio.Media.RELATIVE_PATH)
+            if (Build.VERSION.SDK_INT >= 29) { add(MediaStore.Audio.Media.RELATIVE_PATH); add(MediaStore.Audio.Media.VOLUME_NAME) }
             else add(MediaStore.Audio.Media.DATA)
+            add(MediaStore.Audio.Media.DURATION)
+            addAll(notMusicColumns())
         }.toTypedArray()
         val candidates = mutableListOf<MediaStoreCandidate>()
         val mediaCursor = context.contentResolver.query(collection, projection, null, null, "${MediaStore.Audio.Media.DISPLAY_NAME} COLLATE NOCASE")
@@ -239,6 +262,9 @@ class LocalMusicScanner(
             val modifiedColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             val albumColumn = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
             val folderColumn = if (Build.VERSION.SDK_INT >= 29) cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) else cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val volumeColumn = if (Build.VERSION.SDK_INT >= 29) cursor.getColumnIndex(MediaStore.Audio.Media.VOLUME_NAME) else -1
+            val durationColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val flagColumns = notMusicColumns().map(cursor::getColumnIndex).filter { it >= 0 }
             while (cursor.moveToNext()) {
                 val name = cursor.getString(nameColumn).orEmpty()
                 if (name.substringAfterLast('.', "").lowercase(Locale.ROOT) !in supportedExtensions) continue
@@ -252,13 +278,20 @@ class LocalMusicScanner(
                     size = sizeColumn.takeIf { it >= 0 && !cursor.isNull(it) }?.let(cursor::getLong) ?: 0L,
                     modifiedAt = (modifiedColumn.takeIf { it >= 0 && !cursor.isNull(it) }?.let(cursor::getLong) ?: 0L) * 1000L,
                     folder = folder,
+                    folderPath = rawFolder?.let {
+                        if (Build.VERSION.SDK_INT >= 29) mediaStoreFolderPath(volumeColumn.takeIf { column -> column >= 0 }?.let(cursor::getString), it)
+                        else hires.vppdangngoan.vthiresaudio.core.database.folderPathOf(it.substringBeforeLast('/'))
+                    },
                     albumId = albumColumn.takeIf { it >= 0 && !cursor.isNull(it) }?.let(cursor::getLong),
+                    notMusic = isNotMusic(flagColumns.any { cursor.getInt(it) != 0 },
+                        durationColumn.takeIf { it >= 0 && !cursor.isNull(it) }?.let(cursor::getLong)),
                 )
             }
         }
         val scanned = AtomicInteger(0)
         val imported = AtomicInteger(0)
         val failed = AtomicInteger(0)
+        val skippedSounds = AtomicInteger(0)
         val semaphore = Semaphore(permits = parallelism.coerceIn(1, 4))
         coroutineScope {
             candidates.chunked(if (slowMode) 16 else 64).forEach { batch ->
@@ -267,7 +300,11 @@ class LocalMusicScanner(
                     semaphore.withPermit {
                         while (isPaused()) delay(400)
                         onCurrentFile(candidate.name)
-                        if (!shouldSkip(candidate.uri.toString(), candidate.size, candidate.modifiedAt, "mediastore")) {
+                        if (candidate.notMusic && skipSound(candidate.uri.toString())) {
+                            skippedSounds.incrementAndGet()
+                        } else if (shouldSkip(candidate.uri.toString(), candidate.size, candidate.modifiedAt, "mediastore")) {
+                            candidate.folderPath?.let { onFolder(candidate.uri.toString(), candidate.folder, it) }
+                        } else {
                             runCatching {
                                 readMediaStoreTrack(candidate, sourceId, generation, onArtwork, onLyrics, onArtist, onAlbum)
                             }.onSuccess {
@@ -282,7 +319,7 @@ class LocalMusicScanner(
                 if (slowMode && imported.get() + failed.get() != readBefore) delay(SLOW_MODE_BATCH_PAUSE_MS)
             }
         }
-        ScanResult(scanned.get(), imported.get(), 0, failed.get())
+        ScanResult(scanned.get(), imported.get(), skippedSounds.get(), failed.get())
     }
 
     private suspend fun readMediaStoreTrack(
@@ -351,6 +388,7 @@ class LocalMusicScanner(
                 scanGeneration = generation,
                 metadataVersion = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.VERSION,
                 folder = candidate.folder,
+                folderPath = candidate.folderPath,
                 qualityCategory = computeQualityCategory(
                     codec = hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel(candidate.name.substringAfterLast('.', "audio"), audioFormat?.getStringOrNull(MediaFormat.KEY_MIME)),
                     bitDepth = audioFormat?.getIntegerOrNull("bits-per-sample") ?: metadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull()
@@ -449,6 +487,7 @@ class LocalMusicScanner(
                 scanGeneration = generation,
                 metadataVersion = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.VERSION,
                 folder = file.parentName,
+                folderPath = file.folderPath,
                 qualityCategory = computeQualityCategory(
                     codec = hires.vppdangngoan.vthiresaudio.core.model.audioCodecLabel(uri.lastPathSegment.orEmpty().substringAfterLast('.', "audio"), audioFormat?.getStringOrNull(MediaFormat.KEY_MIME)),
                     bitDepth = audioFormat?.getIntegerOrNull("bits-per-sample")

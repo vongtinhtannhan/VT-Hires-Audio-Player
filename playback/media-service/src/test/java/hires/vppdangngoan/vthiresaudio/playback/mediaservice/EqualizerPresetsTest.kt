@@ -47,8 +47,6 @@ class EqualizerPresetsTest {
         assertTrue(settings.enabled)
         assertEquals(EqualizerPresets.FREQUENCIES.toList(), settings.bands.map { it.frequencyHz })
         assertEquals(6f, settings.bands.first().gainDb, 0f)
-        // Headroom equals the largest boost.
-        assertEquals(-6f, settings.preampDb, 0f)
         assertFalse(EqualizerPresets.settings(false, List(10) { 0f }).enabled)
     }
 }

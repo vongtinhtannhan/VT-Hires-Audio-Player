@@ -19,8 +19,8 @@ fun writeCacheFile(target: File, maxBytes: Long = Long.MAX_VALUE, input: () -> I
                     val count = source.read(buffer)
                     if (count < 0) break
                     if (count == 0) continue
-                    if (count > maxBytes - total) throw IOException("Cache size limit exceeded")
-                    if (partial.usableSpace < count + 16L * 1024 * 1024) throw IOException("Insufficient free storage")
+                    if (count > maxBytes - total) throw CacheStorageException("Cache size limit exceeded")
+                    if (partial.usableSpace < count + 16L * 1024 * 1024) throw CacheStorageException("Insufficient free storage")
                     output.write(buffer, 0, count)
                     total += count
                 }
@@ -28,7 +28,7 @@ fun writeCacheFile(target: File, maxBytes: Long = Long.MAX_VALUE, input: () -> I
             }
         }
         if (total == 0L) throw IOException("Empty download")
-        if (!partial.renameTo(target)) throw IOException("Cannot finalize cache file")
+        if (!partial.renameTo(target)) throw CacheStorageException("Cannot finalize cache file")
         return target
     } finally { partial.delete() }
 }

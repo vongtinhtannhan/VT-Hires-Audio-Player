@@ -3,7 +3,7 @@
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 17, exportSchema = true)
+@Database(entities = [MusicSourceEntity::class, ArtistEntity::class, AlbumEntity::class, TrackEntity::class, ScanSeenEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class, PlaybackHistoryEntity::class, ArtworkEntity::class, LyricsEntity::class, LyricsTranslationEntity::class, LibraryExclusionEntity::class], views = [LibraryTrackView::class], version = 18, exportSchema = true)
 abstract class MusicDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun libraryDao(): LibraryDao
@@ -191,6 +191,43 @@ val MIGRATION_16_17 = androidx.room.migration.Migration(16, 17) { database ->
     database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isExcluded_playCount_lastPlayedAt` ON `tracks` (`isExcluded`, `playCount`, `lastPlayedAt`)")
     database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isExcluded_dateAdded` ON `tracks` (`isExcluded`, `dateAdded`)")
     database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_isFavorite_titleSort` ON `tracks` (`isFavorite`, `titleSort`)")
+}
+
+/**
+ * Folders get a key that tells `Album A/CD1` from `Album B/CD1`, and albums, artists and playlists get
+ * the same folded sort key as songs, which also lets a search find songs by album name. Hide rules are
+ * left as they are: a bare folder name keeps hiding what it hid. MediaStore ids do not hold a path, so
+ * those songs keep the folder name as key until the next scan fills in the path.
+ */
+val MIGRATION_17_18 = androidx.room.migration.Migration(17, 18) { database ->
+    database.execSQL("ALTER TABLE tracks ADD COLUMN folderPath TEXT")
+    database.execSQL("ALTER TABLE albums ADD COLUMN titleSort TEXT NOT NULL DEFAULT ''")
+    database.execSQL("ALTER TABLE artists ADD COLUMN nameSort TEXT NOT NULL DEFAULT ''")
+    database.execSQL("ALTER TABLE playlists ADD COLUMN nameSort TEXT NOT NULL DEFAULT ''")
+    fun fill(select: String, updateSql: String, value: (android.database.Cursor) -> String) {
+        val rows = ArrayList<Pair<Long, String>>()
+        database.query(select).use { cursor -> while (cursor.moveToNext()) rows += cursor.getLong(0) to value(cursor) }
+        val update = database.compileStatement(updateSql)
+        try {
+            rows.forEach { (id, text) ->
+                update.clearBindings()
+                update.bindString(1, text)
+                update.bindLong(2, id)
+                update.executeUpdateDelete()
+            }
+        } finally { update.close() }
+    }
+    val key = hires.vppdangngoan.vthiresaudio.core.model.MetadataText::sortKey
+    fill("SELECT id, title FROM albums", "UPDATE albums SET titleSort = ? WHERE id = ?") { key(it.getString(1)) }
+    fill("SELECT id, name FROM artists", "UPDATE artists SET nameSort = ? WHERE id = ?") { key(it.getString(1)) }
+    fill("SELECT id, name FROM playlists", "UPDATE playlists SET nameSort = ? WHERE id = ?") { key(it.getString(1)) }
+    fill("SELECT id, uri, folder FROM tracks", "UPDATE tracks SET folderPath = ? WHERE id = ?") {
+        libraryFolderPath(TrackEntity(sourceId = 0, uri = it.getString(1), title = "", folder = if (it.isNull(2)) null else it.getString(2)))
+    }
+    database.execSQL("DROP INDEX IF EXISTS `index_tracks_folder`")
+    database.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_folderPath` ON `tracks` (`folderPath`)")
+    database.execSQL("DROP VIEW IF EXISTS library_tracks")
+    database.execSQL("CREATE VIEW `library_tracks` AS SELECT * FROM tracks WHERE isExcluded = 0")
 }
 
 fun mergeSameTitleAlbums(database: androidx.sqlite.db.SupportSQLiteDatabase) {

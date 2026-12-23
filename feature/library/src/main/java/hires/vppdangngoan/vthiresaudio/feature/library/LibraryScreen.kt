@@ -100,11 +100,11 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     val sourcesInUse = remember(sources, source) { librarySourcesInUse(sources.map { it.type }, source) }
     var removal by remember { mutableStateOf<LibraryRemovalRequest?>(null) }
     var exclusionsOpen by remember { mutableStateOf(false) }
-    fun excludeFolder(name: String) {
+    fun excludeFolder(group: LibraryGroup) {
         val selected = displayedFilter
         scope.launch {
-            val members = viewModel.folderTracks(name, selected)
-            if (members.isNotEmpty()) removal = LibraryRemovalRequest(name, members, folder = true)
+            val members = viewModel.folderTracks(group.groupKey.orEmpty(), selected)
+            if (members.isNotEmpty()) removal = LibraryRemovalRequest(group.title ?: members.first().folder.orEmpty(), members, folder = true)
         }
     }
     fun openCollection(kind: String, name: String) {
@@ -458,19 +458,19 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
     }
 }
 
-@Composable private fun GroupList(groups: List<LibraryGroup>, artworkDao: ArtworkDao, fallback: ImageVector? = null, landscape: Boolean = false, onExclude: ((String) -> Unit)? = null, vietnamese: Boolean = true, unknownKind: String = "artist", click: (String?) -> Unit) {
-    fun name(group: LibraryGroup) = group.groupKey ?: unknown(vietnamese, unknownKind)
+@Composable private fun GroupList(groups: List<LibraryGroup>, artworkDao: ArtworkDao, fallback: ImageVector? = null, landscape: Boolean = false, onExclude: ((LibraryGroup) -> Unit)? = null, vietnamese: Boolean = true, unknownKind: String = "artist", click: (String?) -> Unit) {
+    fun name(group: LibraryGroup) = group.title ?: group.groupKey ?: unknown(vietnamese, unknownKind)
     if (landscape) {
         LazyVerticalGrid(GridCells.Adaptive(330.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
             items(groups, key = { it.groupKey?.let { key -> "value:$key" } ?: "null:" }) { group ->
                 val name = name(group)
-                CollectionRow(name, group.count, group.artworkId, fallback, { click(group.groupKey) }, artworkDao, onExclude?.let { action -> { action(name) } }, vietnamese)
+                CollectionRow(name, group.count, group.artworkId, fallback, { click(group.groupKey) }, artworkDao, onExclude?.let { action -> { action(group) } }, vietnamese)
             }
         }
     } else LazyColumn(Modifier.fillMaxSize()) {
         items(groups, key = { it.groupKey?.let { key -> "value:$key" } ?: "null:" }) { group ->
             val name = name(group)
-            CollectionRow(name, group.count, group.artworkId, fallback, { click(group.groupKey) }, artworkDao, onExclude?.let { action -> { action(name) } }, vietnamese)
+            CollectionRow(name, group.count, group.artworkId, fallback, { click(group.groupKey) }, artworkDao, onExclude?.let { action -> { action(group) } }, vietnamese)
         }
     }
 }

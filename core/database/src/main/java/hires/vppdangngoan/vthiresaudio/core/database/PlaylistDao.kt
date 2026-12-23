@@ -12,13 +12,13 @@ interface PlaylistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(playlist: PlaylistEntity): Long
 
-    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")
+    @Query("SELECT * FROM playlists ORDER BY nameSort, id")
     fun observeAll(): Flow<List<PlaylistEntity>>
 
-    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")
+    @Query("SELECT * FROM playlists ORDER BY nameSort, id")
     suspend fun getAll(): List<PlaylistEntity>
 
-    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM playlists ORDER BY nameSort, id LIMIT :limit OFFSET :offset")
     suspend fun getPage(limit: Int, offset: Int): List<PlaylistEntity>
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
@@ -43,14 +43,21 @@ interface PlaylistDao {
         trackIds.distinct().chunked(500).forEach { removeTracksChunk(playlistId, it) }
     }
 
-    @Query("UPDATE playlists SET name = :name, updatedAt = :updatedAt WHERE id = :playlistId")
-    suspend fun rename(playlistId: Long, name: String, updatedAt: Long = System.currentTimeMillis())
+    @Query("UPDATE playlists SET name = :name, nameSort = :nameSort, updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun rename(playlistId: Long, name: String, updatedAt: Long = System.currentTimeMillis(), nameSort: String = hires.vppdangngoan.vthiresaudio.core.model.MetadataText.sortKey(name))
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addTrack(track: PlaylistTrackEntity)
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrack(playlistId: Long, trackId: Long)
+
+    /** Song count and first cover of every playlist, for list rows that show nothing else. */
+    @Query("SELECT id AS playlistId, " +
+        "(SELECT COUNT(*) FROM playlist_tracks INNER JOIN library_tracks ON library_tracks.id = playlist_tracks.trackId WHERE playlist_tracks.playlistId = playlists.id) AS trackCount, " +
+        "(SELECT library_tracks.artworkId FROM playlist_tracks INNER JOIN library_tracks ON library_tracks.id = playlist_tracks.trackId WHERE playlist_tracks.playlistId = playlists.id ORDER BY playlist_tracks.position LIMIT 1) AS artworkId " +
+        "FROM playlists")
+    fun observeSummaries(): Flow<List<PlaylistSummary>>
 
     @Query("SELECT tracks.* FROM library_tracks AS tracks INNER JOIN playlist_tracks ON tracks.id = playlist_tracks.trackId WHERE playlist_tracks.playlistId = :playlistId ORDER BY playlist_tracks.position")
     fun observeTracks(playlistId: Long): Flow<List<TrackEntity>>
@@ -61,7 +68,7 @@ interface PlaylistDao {
     @Query("SELECT tracks.uri FROM tracks INNER JOIN playlist_tracks ON tracks.id = playlist_tracks.trackId WHERE playlist_tracks.playlistId = :playlistId ORDER BY playlist_tracks.position")
     suspend fun getTrackUris(playlistId: Long): List<String>
 
-    @Query("SELECT * FROM library_tracks AS tracks ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM library_tracks AS tracks ORDER BY titleSort")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
     @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
@@ -119,3 +126,5 @@ interface PlaylistDao {
         }
     }
 }
+
+data class PlaylistSummary(val playlistId: Long, val trackCount: Int, val artworkId: Long?)

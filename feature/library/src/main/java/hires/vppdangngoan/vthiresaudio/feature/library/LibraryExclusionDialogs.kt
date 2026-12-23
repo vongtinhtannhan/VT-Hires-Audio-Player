@@ -45,10 +45,10 @@ internal fun LibraryRemovalDialog(request: LibraryRemovalRequest, vi: Boolean, o
                 scope.launch {
                     try {
                         val uris = if (request.folder) dao.excludeFolders(request.tracks) else dao.excludeTrack(request.tracks.first())
-                        onExcluded(uris)
-                        onDismiss()
+                        // The player accepts calls from the main thread only.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onExcluded(uris); onDismiss() }
                     } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { failed = true }
+                    catch (error: Exception) { hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog.record(context, "library-exclusion", android.util.Log.getStackTraceString(error).take(1_500)); failed = true }
                     finally { busy = false }
                 }
             }) { Text(if (vi) "Loại khỏi thư viện" else "Exclude from library") }
@@ -77,7 +77,7 @@ internal fun LibraryExclusionsDialog(vi: Boolean, sourceNames: Map<Long, String>
                         Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(rule.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                val kind = if (rule.kind == "folder") { if (vi) "Thư mục" else "Folder" } else { if (vi) "Bài hát" else "Song" }
+                                val kind = if (rule.kind == "folder") { if (vi) "Thư mục" else "Folder" } else if (rule.kind == hires.vppdangngoan.vthiresaudio.core.database.SKIPPED_SOUND) { if (vi) "Nhạc chuông hoặc file ngắn" else "Ringtone or short file" } else { if (vi) "Bài hát" else "Song" }
                                 Text("$kind · ${sourceNames[rule.sourceId].orEmpty()}", style = MaterialTheme.typography.bodySmall)
                             }
                             IconButton(enabled = !busy, onClick = {
@@ -86,7 +86,7 @@ internal fun LibraryExclusionsDialog(vi: Boolean, sourceNames: Map<Long, String>
                                 scope.launch {
                                     try { dao.allowAgain(rule) }
                                     catch (cancelled: CancellationException) { throw cancelled }
-                                    catch (_: Exception) { failed = true }
+                                    catch (error: Exception) { hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog.record(context, "library-exclusion", android.util.Log.getStackTraceString(error).take(1_500)); failed = true }
                                     finally { busy = false }
                                 }
                             }) { Icon(Icons.Default.Restore, if (vi) "Khôi phục ${rule.label}" else "Restore ${rule.label}") }

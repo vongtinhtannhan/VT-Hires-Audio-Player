@@ -111,9 +111,14 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
     fun translateNow() {
         val requestedSource = source
         val requestedLanguage = language
+        val sourceLanguage = LyricsLanguage.detect(requestedSource)
+        if (sourceLanguage == null) {
+            translateStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Không nhận ra ngôn ngữ của lời", "The lyrics' language could not be recognised")
+            return
+        }
         scope.launch {
             translateStatus = "Downloading offline model and translating..."
-            val result = OfflineLyricsTranslator().translateLrc(requestedSource, detectLyricsLanguage(requestedSource), requestedLanguage)
+            val result = OfflineLyricsTranslator().translateLrc(requestedSource, sourceLanguage, requestedLanguage)
             result.onSuccess {
                 translation = it
                 currentUri?.let { uri ->

@@ -52,11 +52,14 @@ interface ArtworkDao {
     suspend fun storedPaths(): List<ArtworkStoredPaths>
 
     /** Artwork rows used by one source, so a rescan can check cover files in one pass. */
-    @Query("SELECT id, filePath, thumbnailPath FROM artwork WHERE id IN (SELECT DISTINCT artworkId FROM tracks WHERE sourceId = :sourceId AND artworkId IS NOT NULL)")
+    @Query("SELECT id, filePath, thumbnailPath, data IS NOT NULL AS hasData FROM artwork WHERE id IN (SELECT DISTINCT artworkId FROM tracks WHERE sourceId = :sourceId AND artworkId IS NOT NULL)")
     suspend fun filesForSource(sourceId: Long): List<ArtworkFileRef>
 }
 
-data class ArtworkFileRef(val id: Long, val filePath: String?, val thumbnailPath: String?)
+data class ArtworkFileRef(val id: Long, val filePath: String?, val thumbnailPath: String?, val hasData: Boolean = false) {
+    /** True when the cover can still be shown, the same rule as [ArtworkFileStore.displayModel]. */
+    fun isReadable(): Boolean = hasData || listOfNotNull(thumbnailPath, filePath).any { java.io.File(it).exists() }
+}
 
 data class ArtworkStoredPaths(val filePath: String?, val thumbnailPath: String?)
 

@@ -389,7 +389,11 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
     val artistName = produceState<String?>(null, track?.artistId, track?.albumArtist, track?.artistName) { value = withContext(Dispatchers.IO) { track?.artistName ?: track?.artistId?.let { database.trackDao().findArtistById(it)?.name } ?: track?.albumArtist } }.value
     val translationEnabled = remember { context.getSharedPreferences("lyrics_preferences", android.content.Context.MODE_PRIVATE).getBoolean("show_translation", true) }
     val translationLanguage = remember { context.getSharedPreferences("lyrics_preferences", android.content.Context.MODE_PRIVATE).getString("language", "vi") ?: "vi" }
-    val destinationLanguage = if (detectLyricsLanguage(lyrics ?: loadedLyrics.orEmpty()) == "vi") "en" else translationLanguage
+    val shownLyrics = lyrics ?: loadedLyrics
+    // A translation saved earlier still shows when the language cannot be told.
+    val destinationLanguage = remember(shownLyrics, translationLanguage) {
+        LyricsLanguage.target(shownLyrics?.let(LyricsLanguage::detect), translationLanguage) ?: translationLanguage
+    }
     val translation by remember(track?.uri, destinationLanguage) {
         val uri = track?.uri
         if (uri == null) kotlinx.coroutines.flow.flowOf<String?>(null)
@@ -424,10 +428,14 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
             lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Chưa có lyric để dịch", "No lyrics to translate")
             return
         }
+        val sourceLanguage = LyricsLanguage.detect(sourceLyrics)
+        val destinationLanguage = LyricsLanguage.target(sourceLanguage, translationLanguage)
+        if (sourceLanguage == null || destinationLanguage == null) {
+            lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Không nhận ra ngôn ngữ của lời, hoặc lời đã ở ngôn ngữ bạn chọn", "The lyrics' language is unknown, or already the one you chose")
+            return
+        }
         scope.launch {
             lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đang ép dịch lại lyric...", "Re-translating lyrics...")
-            val sourceLanguage = detectLyricsLanguage(sourceLyrics)
-            val destinationLanguage = if (sourceLanguage == "vi") "en" else translationLanguage
             val translated = OfflineLyricsTranslator().translateLrc(sourceLyrics, sourceLanguage, destinationLanguage)
             translated.onSuccess { value ->
                 if (controller.snapshot.value.currentUri == translationTrack.uri) {
@@ -484,10 +492,10 @@ fun NowPlayingScreen(modifier: Modifier = Modifier, onOpenQueue: (() -> Unit)? =
         val sourceLyrics = lyrics ?: loadedLyrics
         val translationRetryKey = "translation_${track?.id}_${translationLanguage}"
         val translationAllowed = now - lyricRetryPrefs.getLong(translationRetryKey, 0L) >= TRANSLATION_RETRY_MS
-        if (translationAllowed && translationEnabled && !sourceLyrics.isNullOrBlank() && translation.isNullOrBlank() && generatedTranslation.isNullOrBlank()) {
+        val sourceLanguage = sourceLyrics?.let(LyricsLanguage::detect)
+        val destinationLanguage = LyricsLanguage.target(sourceLanguage, translationLanguage)
+        if (sourceLanguage != null && destinationLanguage != null && translationAllowed && translationEnabled && !sourceLyrics.isNullOrBlank() && translation.isNullOrBlank() && generatedTranslation.isNullOrBlank()) {
             lyricsStatus = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(context, "Đang dịch lyric...", "Translating lyrics...")
-            val sourceLanguage = detectLyricsLanguage(sourceLyrics)
-            val destinationLanguage = if (sourceLanguage == "vi") "en" else translationLanguage
             OfflineLyricsTranslator().translateLrc(sourceLyrics, sourceLanguage, destinationLanguage).onSuccess { translated ->
                 generatedTranslation = translated
                 hires.vppdangngoan.vthiresaudio.core.database.LibraryMutationGate.writeUnlessMaintaining { withContext(Dispatchers.IO) {
@@ -1051,11 +1059,6 @@ internal fun shiftLrc(content: String, offsetSeconds: Double): String {
             "%s%02d:%02d.%02d%s".format(match.groupValues[1], minutes, seconds, centiseconds, close)
         }
     }
-}
-
-internal fun detectLyricsLanguage(text: String): String {
-    val marks = "ăâđêôơưĂÂĐÊÔƠƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ"
-    return if (text.any { it in marks }) "vi" else "en"
 }
 
 @Composable

@@ -163,7 +163,7 @@ fun CollectionDetailScreen(
     }
 
     val resolved by viewModel.collectionTracks.collectAsStateWithLifecycle()
-    val displayTitle by produceState(value, kind, value) {
+    val displayTitle by produceState(if (kind == "folder") hires.vppdangngoan.vthiresaudio.core.database.LibraryFolderRef.parse(value)?.path?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { "/" } ?: value else value, kind, value) {
         if (kind == "album_id") this.value = withContext(Dispatchers.IO) {
             value.toLongOrNull()?.let { hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider.get(context).trackDao().findAlbumById(it)?.title }.orEmpty()
         }

@@ -64,6 +64,7 @@ class MetadataMigrationTest {
         MIGRATION_14_15.migrate(migrated)
         MIGRATION_15_16.migrate(migrated)
         MIGRATION_16_17.migrate(migrated)
+        MIGRATION_17_18.migrate(migrated)
         migrated.query("SELECT COUNT(*) FROM sqlite_master WHERE name = 'tracks_fts' OR name LIKE 'room_fts_content_sync_tracks_fts%'").use { c ->
             assertTrue(c.moveToFirst()); assertEquals(0, c.getInt(0))
         }

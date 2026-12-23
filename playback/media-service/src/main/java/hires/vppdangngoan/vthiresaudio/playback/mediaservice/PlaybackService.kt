@@ -27,7 +27,9 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.MoreExecutors
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import hires.vppdangngoan.vthiresaudio.core.database.PlaybackHistoryEntity
 import hires.vppdangngoan.vthiresaudio.core.common.DiagnosticLog
@@ -348,6 +350,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 lastTransitionAt = now
                 player.setWakeMode(PlaybackPresentation.wakeMode(mediaItem?.mediaId))
+                watchFavorite(mediaItem?.mediaId)
                 savePlaybackPosition()
                 DiagnosticLog.record(applicationContext, "media-transition", "reason=$reason id=${mediaItem?.mediaId} pos=${player.currentPosition}")
                 val completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -371,6 +374,7 @@ class PlaybackService : MediaLibraryService() {
             }
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                 getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE).edit().putBoolean("shuffle_mode", shuffleModeEnabled).apply()
+                updateSessionButtons()
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 DiagnosticLog.record(applicationContext, "state", "state=${playbackStateName(playbackState)} playWhenReady=${player.playWhenReady} isPlaying=${player.isPlaying} pos=${player.currentPosition} buffered=${player.bufferedPosition}")
@@ -476,6 +480,7 @@ class PlaybackService : MediaLibraryService() {
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
             .apply { if (sessionIntent != null) setSessionActivity(sessionIntent) }
             .build()
+        watchFavorite(player.currentMediaItem?.mediaId)
         if (player.isPlaying) progressHandler.post(progressTicker)
     }
 
@@ -815,6 +820,27 @@ class PlaybackService : MediaLibraryService() {
     }
 
 
+    private var favoriteJob: kotlinx.coroutines.Job? = null
+    private var currentIsFavorite = false
+
+    /** Follows the playing song's favourite flag, wherever it is changed, for the heart button. */
+    private fun watchFavorite(mediaId: String?) {
+        favoriteJob?.cancel()
+        currentIsFavorite = false
+        updateSessionButtons()
+        if (mediaId.isNullOrEmpty()) return
+        favoriteJob = serviceScope.launch(Dispatchers.Main) {
+            MusicDatabaseProvider.get(applicationContext).trackDao().observeByUri(mediaId).map { it?.isFavorite == true }.distinctUntilChanged()
+                .collect { currentIsFavorite = it; updateSessionButtons() }
+        }
+    }
+
+    /** Heart and shuffle for Android Auto; the media notification shows them too. */
+    private fun updateSessionButtons() {
+        val session = mediaLibrarySession ?: return
+        session.setMediaButtonPreferences(sessionButtons(applicationContext, currentIsFavorite, player.shuffleModeEnabled, FAVORITE_ACTION, SHUFFLE_ACTION))
+    }
+
     private fun isAutomotiveController(packageName: String): Boolean =
         packageName in AUTOMOTIVE_CONTROLLERS || packageName.startsWith("android.car") ||
             packageName.startsWith("com.google.android.projection.") || packageName.startsWith("com.google.android.carassistant")
@@ -826,6 +852,7 @@ class PlaybackService : MediaLibraryService() {
         private val queueGate = QueueRequestGate()
         private var pendingQueueResult: SettableFuture<SessionResult>? = null
         private val rootChildrenLimits = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        private val browsed = BrowsedLists()
         fun suppressAutoplay() = queueGate.suppressAutoplay()
         private fun invalidateQueue() {
             queueGate.invalidate()
@@ -875,7 +902,17 @@ class PlaybackService : MediaLibraryService() {
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             invalidateQueue()
-            return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            // The app's own controller always sends the queue it means; car hosts send the tapped song only.
+            val tapped = mediaItems.singleOrNull()?.takeIf { it.mediaId.isNotEmpty() && controller.packageName != context.packageName }
+            val place = tapped?.let { browsed.locate(controller.packageName, it.mediaId) }
+                ?: return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            return executor.submit<MediaSession.MediaItemsWithStartPosition> {
+                val database = MusicDatabaseProvider.get(context)
+                val queue = runBlocking { browsedQueue(database, place, tapped.mediaId) }
+                if (queue != null) MediaSession.MediaItemsWithStartPosition(queue.first.map { trackItem(it, controller.packageName) }, queue.second, startPositionMs)
+                else MediaSession.MediaItemsWithStartPosition(
+                    runBlocking { resolveLibraryMediaItems(database, listOf(tapped)) { track -> artworkUri(track, controller.packageName) } }, 0, startPositionMs)
+            }
         }
 
         private suspend fun voiceSearch(query: String, extras: Bundle?): List<hires.vppdangngoan.vthiresaudio.core.database.TrackEntity> {
@@ -924,8 +961,11 @@ class PlaybackService : MediaLibraryService() {
                     AppLanguage.text(context, "Đang điều khiển playback từ màn hình ô tô.", "Playback is being controlled from the car display."), 30_000L)
             }
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
-                if (controller.packageName == context.packageName) {
+                if (canBrowse(controller)) {
                     add(SessionCommand(FAVORITE_ACTION, Bundle()))
+                    add(SessionCommand(SHUFFLE_ACTION, Bundle()))
+                }
+                if (controller.packageName == context.packageName) {
                     add(SessionCommand(SLEEP_TIMER_ACTION, Bundle()))
                     add(SessionCommand(LIBRARY_QUEUE_ACTION, Bundle()))
                     add(SessionCommand(CANCEL_PENDING_QUEUE_ACTION, Bundle()))
@@ -967,8 +1007,13 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-            if (controller.packageName != context.packageName) {
+            val shared = customCommand.customAction == FAVORITE_ACTION || customCommand.customAction == SHUFFLE_ACTION
+            if (controller.packageName != context.packageName && !(shared && canBrowse(controller))) {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+            }
+            if (customCommand.customAction == SHUFFLE_ACTION) {
+                session.player.shuffleModeEnabled = !session.player.shuffleModeEnabled
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             if (customCommand.customAction == UPDATE_METADATA_ACTION) {
                 val player = session.player
@@ -1096,7 +1141,8 @@ class PlaybackService : MediaLibraryService() {
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             if (customCommand.customAction != FAVORITE_ACTION) return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
-            val mediaId = args.getString(MEDIA_ID) ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+            // The heart button carries no song: it means the one playing.
+            val mediaId = args.getString(MEDIA_ID) ?: session.player.currentMediaItem?.mediaId ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
             return executor.submit<SessionResult> {
                 val database = MusicDatabaseProvider.get(context)
                 runBlocking { database.trackDao().findByUri(mediaId)?.let { database.trackDao().setFavorite(it.id, !it.isFavorite) } }
@@ -1122,17 +1168,19 @@ class PlaybackService : MediaLibraryService() {
             // Android Auto shows only a few root tabs and says how many in the root hints.
             val limit = params?.extras?.getInt(androidx.media3.session.MediaConstants.EXTRAS_KEY_ROOT_CHILDREN_LIMIT, 0) ?: 0
             if (limit > 0) rootChildrenLimits[browser.packageName] = limit else rootChildrenLimits.remove(browser.packageName)
-            return Futures.immediateFuture(LibraryResult.ofItem(category(ROOT_ID, "Music"), params))
+            return Futures.immediateFuture(LibraryResult.ofItem(category(ROOT_ID, text("Nhạc", "Music")), params))
         }
+
+        private fun text(vi: String, en: String) = AppLanguage.text(context, vi, en)
 
         /** Most-used first, so a host that caps root tabs keeps the useful ones. */
         private fun rootCategories() = listOf(
-            category("songs", "Songs"),
-            category("albums", "Albums"),
-            category("artists", "Artists"),
-            category("playlists", "Playlists"),
-            category("favorites", "Favorites"),
-            category("history", "Recently played"),
+            category("songs", text("Bài hát", "Songs")),
+            category("albums", text("Album", "Albums")),
+            category("artists", text("Nghệ sĩ", "Artists")),
+            category("playlists", text("Playlist", "Playlists")),
+            category("favorites", text("Yêu thích", "Favorites")),
+            category("history", text("Nghe gần đây", "Recently played")),
             category("quality:Hires", "Hi-Res"),
             category("quality:Lossless", "Lossless"),
             category("quality:Lossy", "Lossy"),
@@ -1144,7 +1192,7 @@ class PlaybackService : MediaLibraryService() {
             val limit = rootChildrenLimits[browser.packageName] ?: return all to emptyList()
             if (all.size <= limit) return all to emptyList()
             val visible = (limit - 1).coerceAtLeast(1)
-            return (all.take(visible) + category(MORE_ID, "More")) to all.drop(visible)
+            return (all.take(visible) + category(MORE_ID, text("Thêm", "More"))) to all.drop(visible)
         }
 
         override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
@@ -1161,34 +1209,24 @@ class PlaybackService : MediaLibraryService() {
                     val safePage = page.coerceAtLeast(0)
                     val safeSize = pageSize.coerceIn(1, 100)
                     val offset = safePage * safeSize
-                    val tracks = runBlocking {
-                        when (parentId) {
-                            "favorites" -> dao.getFavoriteTracksPage(safeSize, offset)
-                            "history" -> dao.getRecentlyPlayedPage(safeSize, offset)
-                            "playlists" -> emptyList()
-                            else -> if (parentId.startsWith("quality:")) {
-                                database.trackDao().getQualityPage(parentId.removePrefix("quality:"), safeSize, offset)
-                            } else if (parentId.startsWith("playlist:")) {
-                                parentId.removePrefix("playlist:").toLongOrNull()?.let { database.playlistDao().getTracksPage(it, safeSize, offset) }.orEmpty()
-                            } else if (parentId.startsWith("album:")) {
-                                parentId.removePrefix("album:").toLongOrNull()?.let { database.trackDao().getAlbumTracksPage(it, safeSize, offset) }.orEmpty()
-                            } else if (parentId.startsWith("artist:")) {
-                                parentId.removePrefix("artist:").toLongOrNull()?.let { artistId ->
-                                    database.trackDao().findArtistById(artistId)?.let { artist ->
-                                        database.trackDao().getArtistTracksPage(artist.id, artist.name, safeSize, offset)
-                                    }
-                                }.orEmpty()
-                            } else dao.getSongsPage(safeSize, offset)
-                        }
-                    }
                     val items = when (parentId) {
                         "playlists" -> runBlocking { database.playlistDao().getPage(safeSize, offset) }
                             .map { playlist -> category("playlist:${playlist.id}", playlist.name) }
-                        "albums" -> runBlocking { database.trackDao().getAlbumsPage(safeSize, offset) }
-                            .map { album -> category("album:${album.id}", album.title) }
+                        "albums" -> runBlocking {
+                            val albums = database.trackDao().getAlbumsPage(safeSize, offset)
+                            val details = dao.recentAlbumsById(albums.map { it.id }).associateBy { it.id }
+                            albums.map { album ->
+                                val detail = details[album.id]
+                                category("album:${album.id}", album.title, detail?.artist, artworkUri(detail?.artworkId, browser.packageName))
+                            }
+                        }
                         "artists" -> runBlocking { database.trackDao().getArtistsPage(safeSize, offset) }
                             .map { artist -> category("artist:${artist.id}", artist.name) }
-                        else -> tracks.map { track -> trackItem(track, browser.packageName) }
+                        else -> {
+                            val tracks = runBlocking { browsedTracks(database, parentId, safeSize, offset) }
+                            browsed.remember(browser.packageName, parentId, offset, tracks.map { it.uri })
+                            tracks.map { track -> trackItem(track, browser.packageName) }
+                        }
                     }
                     LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
                 } catch (error: Throwable) {
@@ -1202,8 +1240,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
             if (!canBrowse(browser)) return denied(browser)
-            if (mediaId == ROOT_ID) return Futures.immediateFuture(LibraryResult.ofItem(category(ROOT_ID, "Music"), null))
-            if (mediaId == MORE_ID) return Futures.immediateFuture(LibraryResult.ofItem(category(MORE_ID, "More"), null))
+            if (mediaId == ROOT_ID) return Futures.immediateFuture(LibraryResult.ofItem(category(ROOT_ID, text("Nhạc", "Music")), null))
+            if (mediaId == MORE_ID) return Futures.immediateFuture(LibraryResult.ofItem(category(MORE_ID, text("Thêm", "More")), null))
             rootCategories().firstOrNull { it.mediaId == mediaId }?.let { return Futures.immediateFuture(LibraryResult.ofItem(it, null)) }
             return executor.submit<LibraryResult<MediaItem>> {
                 try {
@@ -1237,9 +1275,10 @@ class PlaybackService : MediaLibraryService() {
             if (!canBrowse(browser)) denied(browser) else executor.submit<LibraryResult<ImmutableList<MediaItem>>> {
             try {
                 if (query.isBlank()) return@submit LibraryResult.ofItemList(ImmutableList.of(), params)
-                val dao = MusicDatabaseProvider.get(context).libraryDao()
                 val safeSize = pageSize.coerceIn(1, SEARCH_RESULT_LIMIT)
-                val tracks = runBlocking { dao.searchLibraryPage(query, safeSize, page.coerceAtLeast(0) * safeSize) }
+                val offset = page.coerceAtLeast(0) * safeSize
+                val tracks = runBlocking { browsedTracks(MusicDatabaseProvider.get(context), SEARCH_PARENT + query, safeSize, offset) }
+                browsed.remember(browser.packageName, SEARCH_PARENT + query, offset, tracks.map { it.uri })
                 val items = tracks.map { track -> trackItem(track, browser.packageName) }
                 LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
             } catch (error: Throwable) {
@@ -1248,11 +1287,15 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        private fun category(id: String, title: String) = MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(title).setIsBrowsable(true).setIsPlayable(false).build()).build()
+        private fun category(id: String, title: String, subtitle: String? = null, artwork: android.net.Uri? = null) = MediaItem.Builder().setMediaId(id)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setSubtitle(subtitle).setArtworkUri(artwork).setIsBrowsable(true).setIsPlayable(false).build()).build()
 
         /** Content URI for the track's cover, readable by [grantTo]. Now-playing art is loaded in-process by Media3. */
-        private fun artworkUri(track: hires.vppdangngoan.vthiresaudio.core.database.TrackEntity, grantTo: String?): android.net.Uri? {
-            val uri = ArtworkProvider.uri(context, track.artworkId ?: return null)
+        private fun artworkUri(track: hires.vppdangngoan.vthiresaudio.core.database.TrackEntity, grantTo: String?): android.net.Uri? =
+            artworkUri(track.artworkId, grantTo)
+
+        private fun artworkUri(artworkId: Long?, grantTo: String?): android.net.Uri? {
+            val uri = ArtworkProvider.uri(context, artworkId ?: return null)
             ArtworkProvider.grant(context, uri, listOfNotNull(grantTo))
             return uri
         }
@@ -1296,7 +1339,6 @@ class PlaybackService : MediaLibraryService() {
         }
 
         private companion object {
-            const val FAVORITE_ACTION = "hires.vthiresaudio.action.TOGGLE_FAVORITE"
             const val CANCEL_PENDING_QUEUE_ACTION = "hires.vthiresaudio.action.CANCEL_PENDING_QUEUE"
             const val LIBRARY_QUEUE_ACTION = "hires.vthiresaudio.action.PLAY_LIBRARY_QUEUE"
             const val SLEEP_TIMER_ACTION = "hires.vthiresaudio.action.SLEEP_TIMER"
@@ -1318,6 +1360,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private companion object {
+        const val FAVORITE_ACTION = "hires.vthiresaudio.action.TOGGLE_FAVORITE"
+        const val SHUFFLE_ACTION = "hires.vthiresaudio.action.TOGGLE_SHUFFLE"
         const val ROOT_ID = "root"
         const val HISTORY_WRITE_INTERVAL_MS = 30_000L
         const val QUEUE_PERSIST_DELAY_MS = 1_000L

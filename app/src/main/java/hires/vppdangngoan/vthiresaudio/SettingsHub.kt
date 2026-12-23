@@ -82,6 +82,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.foundation.verticalScroll
@@ -176,6 +177,8 @@ fun SettingsHubScreen(
 
     var translationEnabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(lyricsPrefs.getBoolean("show_translation", true)) }
     var translationLanguage by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(lyricsPrefs.getString("language", "vi") ?: "vi") }
+    var choosingLanguage by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var skipShortSounds by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(appPrefs.getBoolean(hires.vppdangngoan.vthiresaudio.source.local.SKIP_SHORT_SOUNDS_KEY, true)) }
     var performanceMode by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(appPrefs.getString("scan_performance", "slow") ?: "slow") }
 
     val workManager = androidx.compose.runtime.remember { androidx.work.WorkManager.getInstance(context) }
@@ -192,9 +195,12 @@ fun SettingsHubScreen(
         hires.vppdangngoan.vthiresaudio.feature.settings.TaskControl.setPaused(context, if (mode == hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.MODE_DOWNLOAD) hires.vppdangngoan.vthiresaudio.feature.settings.TaskControl.LYRICS_DOWNLOAD else hires.vppdangngoan.vthiresaudio.feature.settings.TaskControl.LYRICS_TRANSLATE, false)
         val request = androidx.work.OneTimeWorkRequestBuilder<hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker>()
             .setInputData(androidx.work.workDataOf(hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.KEY_MODE to mode, hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.KEY_LANGUAGE to translationLanguage, hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.KEY_FORCE to forceTranslation))
+            // Translation works offline once its model is on the device, so only the download waits for a network.
+            .apply { if (mode == hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.MODE_DOWNLOAD) hires.vppdangngoan.vthiresaudio.source.navidrome.waitForNetwork(this) }
             .build()
         workManager.enqueueUniqueWork(name, androidx.work.ExistingWorkPolicy.REPLACE, request)
-        android.widget.Toast.makeText(context, if (vi) "Đã đưa tác vụ vào hàng đợi. Nếu chưa có mạng, tác vụ sẽ chờ kết nối." else "Task queued. It will wait until a network connection is available.", android.widget.Toast.LENGTH_LONG).show()
+        android.widget.Toast.makeText(context, if (mode == hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.MODE_DOWNLOAD) (if (vi) "Đã đưa tác vụ vào hàng đợi. Nếu chưa có mạng, tác vụ sẽ chờ kết nối." else "Task queued. It will wait until a network connection is available.")
+            else (if (vi) "Đã đưa tác vụ dịch vào hàng đợi. Lần đầu cần mạng để tải gói ngôn ngữ." else "Translation queued. The first run needs a network to download the language pack."), android.widget.Toast.LENGTH_LONG).show()
     }
 
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -335,6 +341,12 @@ fun SettingsHubScreen(
                     Icons.Outlined.Refresh, SettingsAccents.Cyan,
                 ) { if (localSources.isNotEmpty()) rescanLocal(if (vi) "Đã bắt đầu cập nhật thư viện." else "Library update started.") }
                 SettingsDivider()
+                SettingsSwitchRow(
+                    if (vi) "Bỏ qua nhạc chuông và file ngắn" else "Leave out ringtones and short files",
+                    if (vi) "\"Quét bộ nhớ\" ẩn nhạc chuông, ghi âm, podcast và file dưới 30 giây. Áp dụng từ lần quét sau; không xoá file." else "\"Scan storage\" hides ringtones, recordings, podcasts and files under 30 seconds. Applies from the next scan; no file is deleted.",
+                    skipShortSounds,
+                ) { skipShortSounds = it; appPrefs.edit().putBoolean(hires.vppdangngoan.vthiresaudio.source.local.SKIP_SHORT_SOUNDS_KEY, it).apply() }
+                SettingsDivider()
                 SettingsNavRow(
                     if (vi) "Tìm cover còn thiếu" else "Find missing covers",
                     if (vi) "Tìm và cập nhật ảnh bìa cho bài chưa có" else "Find and update artwork for tracks without it",
@@ -366,9 +378,15 @@ fun SettingsHubScreen(
                     translationEnabled,
                 ) { translationEnabled = it; lyricsPrefs.edit().putBoolean("show_translation", it).apply() }
                 SettingsDivider()
-                SettingsBlock {
-                    OutlinedTextField(translationLanguage, { translationLanguage = it; lyricsPrefs.edit().putString("language", it).apply() }, label = { Text(if (vi) "Ngôn ngữ dịch (VD: vi)" else "Translation language (e.g. vi)") }, enabled = translationEnabled, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
-                }
+                SettingsNavRow(
+                    if (vi) "Ngôn ngữ dịch" else "Translation language",
+                    translationLanguageName(translationLanguage, vi),
+                    androidx.compose.material.icons.Icons.Outlined.Translate, SettingsAccents.Teal,
+                ) { if (translationEnabled) choosingLanguage = true }
+            }
+
+            if (choosingLanguage) TranslationLanguageDialog(vi, translationLanguage, onDismiss = { choosingLanguage = false }) {
+                translationLanguage = it; lyricsPrefs.edit().putString("language", it).apply(); choosingLanguage = false
             }
 
             SettingsSectionLabel(if (vi) "Xử lý hàng loạt" else "Bulk actions")

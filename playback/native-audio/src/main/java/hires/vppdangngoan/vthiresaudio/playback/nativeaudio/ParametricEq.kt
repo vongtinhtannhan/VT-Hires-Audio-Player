@@ -11,13 +11,41 @@ import kotlin.math.sqrt
 data class EqBand(val frequencyHz: Float, val gainDb: Float, val q: Float = 1.41f)
 
 /** [enabled] false means the processor is inactive and the signal path is untouched. */
-data class EqSettings(val enabled: Boolean, val bands: List<EqBand>) {
-    /**
-     * Headroom: the preamp cuts by the largest boost so a boosted band cannot push a full-scale
-     * signal past 0 dBFS (overlapping bands can still add up a little; output is clamped).
-     */
-    val preampDb: Float get() = -(bands.maxOfOrNull { it.gainDb }?.coerceAtLeast(0f) ?: 0f)
+data class EqSettings(val enabled: Boolean, val bands: List<EqBand>)
+
+private const val MIN_GAIN_DB = 0.05f
+private const val MAX_FRACTION_OF_RATE = 0.45f
+
+private fun EqBand.isUsable(sampleRate: Int) = frequencyHz > 10f && frequencyHz < sampleRate * MAX_FRACTION_OF_RATE && q > 0f
+
+/** Null for a band that does nothing. */
+private fun EqBand.coefficients(sampleRate: Int): BiquadCoefficients? =
+    if (kotlin.math.abs(gainDb) < MIN_GAIN_DB) null
+    else BiquadCoefficients.peaking(frequencyHz.toDouble(), gainDb.toDouble().coerceIn(-24.0, 24.0), q.toDouble(), sampleRate.toDouble())
+
+/**
+ * Headroom for [bands] at [sampleRate], zero or negative: neighbouring boosts add up, so the cut is
+ * the peak of the whole curve, not of the largest band.
+ */
+internal fun eqPreampDb(bands: List<EqBand>, sampleRate: Int): Float {
+    val active = bands.filter { it.isUsable(sampleRate) }.mapNotNull { band -> band.coefficients(sampleRate)?.let { band to it } }
+    if (active.none { it.first.gainDb > 0f }) return 0f
+    val rate = sampleRate.toDouble()
+    fun level(hz: Double) = active.sumOf { it.second.magnitudeDb(hz, rate) }
+    val top = rate / 2 * 0.999
+    fun point(at: Double) = level(10.0 * (top / 10.0).pow(at / PEAK_POINTS))
+    val best = (0..PEAK_POINTS).maxByOrNull { point(it.toDouble()) }!!
+    // The true peak lies between the neighbours of the best point.
+    var low = (best - 1).coerceAtLeast(0).toDouble(); var high = (best + 1).coerceAtMost(PEAK_POINTS).toDouble()
+    repeat(24) {
+        val a = low + (high - low) / 3; val b = high - (high - low) / 3
+        if (point(a) < point(b)) low = a else high = b
+    }
+    val centres = active.maxOf { level(it.first.frequencyHz.toDouble()) }
+    return -maxOf(point((low + high) / 2), centres, 0.0).toFloat()
 }
+
+private const val PEAK_POINTS = 240
 
 /** Normalised biquad coefficients (a0 = 1). */
 class BiquadCoefficients(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double) {
@@ -74,24 +102,18 @@ class ParametricEq(private val sampleRate: Int, private val channels: Int, setti
 
     /** Applies new gains; filter state is kept when the band layout (frequencies and Q) is unchanged. */
     fun retune(settings: EqSettings) {
-        val usable = settings.bands.filter { it.frequencyHz > 10f && it.frequencyHz < sampleRate * MAX_FRACTION_OF_RATE && it.q > 0f }
+        val usable = settings.bands.filter { it.isUsable(sampleRate) }
         val sameLayout = usable.size == bands.size && usable.indices.all { usable[it].frequencyHz == bands[it].frequencyHz && usable[it].q == bands[it].q }
         if (!sameLayout) {
             z1 = Array(usable.size) { DoubleArray(channels) }
             z2 = Array(usable.size) { DoubleArray(channels) }
         }
-        val next = Array(usable.size) { index ->
-            val band = usable[index]
-            if (kotlin.math.abs(band.gainDb) < MIN_GAIN_DB) null
-            else BiquadCoefficients.peaking(band.frequencyHz.toDouble(), band.gainDb.toDouble().coerceIn(-24.0, 24.0), band.q.toDouble(), sampleRate.toDouble())
-        }
+        val next = Array(usable.size) { usable[it].coefficients(sampleRate) }
         // A band that stops filtering forgets its memory, so it restarts cleanly when turned up again.
         next.indices.forEach { if (next[it] == null) { z1[it].fill(0.0); z2[it].fill(0.0) } }
         bands = usable
         filters = next
-        // Headroom only for boosts that are actually applied (a dropped band near Nyquist adds none).
-        val boost = usable.filterIndexed { index, _ -> next[index] != null }.maxOfOrNull { it.gainDb.coerceIn(-24f, 24f) }?.coerceAtLeast(0f) ?: 0f
-        targetPreamp = 10.0.pow(-boost / 20.0)
+        targetPreamp = 10.0.pow(eqPreampDb(usable, sampleRate) / 20.0)
     }
 
     /** Filters [frames] frames of interleaved [samples] in place, clamping the result to +-1.0. */
@@ -116,11 +138,6 @@ class ParametricEq(private val sampleRate: Int, private val channels: Int, setti
                 samples[base + channel] = x.coerceIn(-1.0, 1.0).toFloat()
             }
         }
-    }
-
-    private companion object {
-        const val MIN_GAIN_DB = 0.05f
-        const val MAX_FRACTION_OF_RATE = 0.45f
     }
 }
 

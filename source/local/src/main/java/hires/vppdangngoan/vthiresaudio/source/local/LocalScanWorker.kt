@@ -39,9 +39,12 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
             // Two queries up front replace three per file: what the library already knows about
             // this source, and which of its cover files still exist on disk.
             val known = database.trackDao().scanSnapshot(sourceId).associateBy { it.uri }
-            val healthyArtwork = database.artworkDao().filesForSource(sourceId).filter { ref ->
-                ref.thumbnailPath?.let { java.io.File(it).exists() } == true || ref.filePath?.let { java.io.File(it).exists() } == true
-            }.mapTo(HashSet()) { it.id }
+            val healthyArtwork = database.artworkDao().filesForSource(sourceId).filter { it.isReadable() }.mapTo(HashSet()) { it.id }
+            val skipSounds = applicationContext.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE).getBoolean(SKIP_SHORT_SOUNDS_KEY, true)
+            // Ringtones and short files: new ones stay out, ones already in the library are hidden.
+            val wanted = database.libraryExclusionDao().wantedUris(sourceId).toSet()
+            val hiddenSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val movedFolders = java.util.concurrent.ConcurrentLinkedQueue<hires.vppdangngoan.vthiresaudio.core.database.TrackFolder>()
             val pending = mutableListOf<TrackEntity>()
             // "Seen" markers are batched with the track rows instead of one write per file.
             val pendingSeen = mutableListOf<ScanSeenEntity>()
@@ -103,8 +106,25 @@ class LocalScanWorker(appContext: android.content.Context, params: WorkerParamet
                     }
                 },
                 // An unreadable file is still present: keep its row, and retry it next scan.
-                onFailed = { uri -> markSeen(uri) })
+                onFailed = { uri -> markSeen(uri) },
+                onFolder = { uri, folder, folderPath ->
+                    known[uri]?.takeIf { it.folderPath != folderPath }
+                        ?.let { movedFolders += hires.vppdangngoan.vthiresaudio.core.database.TrackFolder(it.id, folder ?: it.folder, folderPath) }
+                },
+                skipSound = { uri ->
+                    if (!skipSounds || uri in wanted) false
+                    else {
+                        if (uri in known) { hiddenSounds += uri; markSeen(uri) }
+                        true
+                    }
+                })
             flushPending()
+            if (movedFolders.isNotEmpty()) {
+                movedFolders.chunked(500).forEach { database.trackDao().updateFolders(it) }
+                database.libraryExclusionDao().refreshVisibility()
+            }
+            database.libraryExclusionDao().hideSkippedSounds(sourceId, hiddenSounds.toSet())
+            if (scanResult.skipped > 0) DiagnosticLog.record(applicationContext, "local-scan", "${scanResult.skipped} ringtones, recordings or short files left out")
             if (scanResult.failed > 0) DiagnosticLog.record(applicationContext, "local-scan", "${scanResult.failed} files could not be read")
             if (hires.vppdangngoan.vthiresaudio.core.database.isSuspiciousEmptyScan(scanResult.scanned, database.musicSourceDao().countTracks(sourceId))) {
                 return@runCatching Result.failure(androidx.work.workDataOf(KEY_ERROR to hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(applicationContext, "Nguồn không trả về bài hát nào; giữ nguyên thư viện hiện có. Xoá nguồn nếu đây là chủ ý.", "The source returned no songs; the existing library was kept. Remove the source if this is intended.")))
