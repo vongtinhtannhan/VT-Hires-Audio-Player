@@ -85,8 +85,8 @@ class LandscapeLyricsDialogTest {
                 }
             }
         }
-        compose.waitUntil(15_000) { compose.onAllNodes(hasText("LYRIC") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("LYRIC").performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("Lời") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Lời").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty() }
         assertEquals("Landscape must share the parent's fullscreen dialog", 1, compose.onAllNodes(isDialog()).fetchSemanticsNodes().size)
         pressBack()

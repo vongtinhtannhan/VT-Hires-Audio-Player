@@ -97,8 +97,8 @@ class MetadataFixesDeviceTest {
         withContext(Dispatchers.Main) { player.setQueue(listOf(item(bUri))) }
         compose.waitUntil(10_000) { player.snapshot.value.currentUri == bUri }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Lời riêng của A").fetchSemanticsNodes().isEmpty() }
-        compose.onNodeWithText("Paste LRC lyrics").performTextInput("Lời riêng của B")
-        compose.onNodeWithText("Save original").performScrollTo().performClick()
+        compose.onNodeWithText("Dán lời LRC").performTextInput("Lời riêng của B")
+        compose.onNodeWithText("Lưu lời gốc").performScrollTo().performClick()
         compose.waitUntil(10_000) { runBlocking { db.trackDao().findByUri(bUri)?.lyricsId?.let { db.lyricsDao().findById(it)?.content } == "Lời riêng của B" } }
         assertEquals("Lời riêng của A", db.lyricsDao().findById(lyric)!!.content)
     }

@@ -30,4 +30,12 @@ class PlaybackPresentationTest {
         assertEquals("Đang tải dữ liệu", PlaybackPresentation.transportLabel("navidrome", "navidrome://42", buffering = true))
         assertEquals("Phát từ thiết bị", PlaybackPresentation.transportLabel("local", "content://media/song", buffering = false))
     }
+
+    @Test
+    fun labelsFollowTheAppLanguage() {
+        assertEquals("On this device", PlaybackPresentation.sourceLabel("local", "content://media/song", vi = false))
+        assertEquals("Playing from this device", PlaybackPresentation.transportLabel("local", "content://media/song", buffering = false, vi = false))
+        assertEquals("Buffering", NavidromeStreamingSettings.transportLabel("navidrome", "navidrome://42", buffering = true, vi = false))
+        assertEquals("Phone speaker · X", PlaybackPresentation.outputDeviceLabel(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "X", vi = false))
+    }
 }

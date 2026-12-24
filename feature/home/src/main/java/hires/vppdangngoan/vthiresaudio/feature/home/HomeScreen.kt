@@ -35,6 +35,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
+import hires.vppdangngoan.vthiresaudio.feature.player.tr
 import hires.vppdangngoan.vthiresaudio.core.database.ArtworkEntity
 import hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore
 import kotlinx.coroutines.Dispatchers
@@ -232,7 +233,7 @@ private fun ResumeCard(
                     .clickable(enabled = enabled) { if (snapshot.isPlaying) playbackController.pause() else playbackController.play() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(if (snapshot.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (snapshot.isPlaying) "Pause" else "Play", tint = scheme.primary, modifier = Modifier.size(28.dp))
+                Icon(if (snapshot.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (snapshot.isPlaying) tr("Tạm dừng", "Pause") else tr("Phát", "Play"), tint = scheme.primary, modifier = Modifier.size(28.dp))
             }
         }
     }
@@ -398,7 +399,8 @@ private fun MediaTile(
     Column(
         modifier = Modifier
             .width(size)
-            .clip(RoundedCornerShape(20.dp))
+            // Square below: a round corner would cut the first letter of the subtitle.
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
             .clickable(onClick = onClick)
     ) {
         Box(Modifier.size(size).shadow(8.dp, artShape, spotColor = Color.Black.copy(alpha = .4f)).clip(artShape)) {
@@ -430,7 +432,7 @@ private fun TrackListHorizontal(title: String, tracks: List<TrackEntity>, viewMo
     SectionHeader(title)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
         items(tracks, key = { it.uri }) { track ->
-            MediaTile(track.title, track.artistName ?: track.albumArtist ?: "Unknown Artist", track.artworkId, viewModel, 132.dp) { onPlayTrack(track) }
+            MediaTile(track.title, track.artistName ?: track.albumArtist ?: tr("Không rõ nghệ sĩ", "Unknown artist"), track.artworkId, viewModel, 132.dp) { onPlayTrack(track) }
         }
     }
 }
@@ -448,23 +450,23 @@ private fun QuickPlaySection(
         Button(
             onClick = { onPlayTracks(tracks, false) },
             shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp),
             modifier = Modifier.weight(1f).height(50.dp),
         ) {
             Icon(Icons.Outlined.PlayArrow, null)
-            Spacer(Modifier.width(6.dp))
-            Text(if (vi) "Phát mới thêm" else "Play recent", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.width(4.dp))
+            Text(if (vi) "Phát mới thêm" else "Play recent", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
         }
         FilledTonalButton(
             onClick = { onPlayTracks(tracks, true) },
             shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp),
             colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface),
             modifier = Modifier.weight(1f).height(50.dp),
         ) {
             Icon(Icons.Outlined.Shuffle, null)
-            Spacer(Modifier.width(6.dp))
-            Text(if (vi) "Xáo trộn" else "Shuffle", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.width(4.dp))
+            Text(if (vi) "Xáo trộn" else "Shuffle", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -474,7 +476,7 @@ private fun AlbumListHorizontal(title: String, albums: List<RecentAlbum>, viewMo
     SectionHeader(title)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
         items(albums, key = { it.id }) { album ->
-            MediaTile(album.title, album.artist ?: "Unknown Artist", album.artworkId, viewModel, 160.dp) { onPlayAlbum(album) }
+            MediaTile(album.title, album.artist ?: tr("Không rõ nghệ sĩ", "Unknown artist"), album.artworkId, viewModel, 160.dp) { onPlayAlbum(album) }
         }
     }
 }
@@ -488,7 +490,7 @@ private fun Artwork(id: Long?, viewModel: HomeViewModel, modifier: Modifier = Mo
     if (model != null) {
         AsyncImage(
             model = model,
-            contentDescription = "Album artwork",
+            contentDescription = null,
             modifier = modifier,
             contentScale = ContentScale.Crop
         )

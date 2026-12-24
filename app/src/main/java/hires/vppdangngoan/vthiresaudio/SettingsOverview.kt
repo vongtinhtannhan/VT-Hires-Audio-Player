@@ -49,7 +49,7 @@ import androidx.work.WorkQuery
  *  Data & system → Background tasks, Offline & backup, Diagnostics
  */
 @Composable
-fun SettingsOverviewScreen(vietnamese: Boolean, darkTheme: Boolean, navController: NavController) {
+fun SettingsOverviewScreen(vietnamese: Boolean, themeMode: hires.vppdangngoan.vthiresaudio.core.common.ThemeMode, navController: NavController) {
     val vi = vietnamese
     val context = LocalContext.current
     val workManager = remember(context) { WorkManager.getInstance(context) }
@@ -69,7 +69,7 @@ fun SettingsOverviewScreen(vietnamese: Boolean, darkTheme: Boolean, navControlle
         SettingsGroup {
             SettingsNavRow(
                 if (vi) "Giao diện & ngôn ngữ" else "Appearance & language",
-                listOf(if (darkTheme) (if (vi) "Tối" else "Dark") else (if (vi) "Sáng" else "Light"), if (vi) "Tiếng Việt" else "English").joinToString(" · "),
+                listOf(themeModeLabel(themeMode, vi), if (vi) "Tiếng Việt" else "English").joinToString(" · "),
                 Icons.Outlined.Palette, SettingsAccents.Violet,
             ) { open(SettingsRoutes.APPEARANCE) }
         }

@@ -3,6 +3,7 @@ package hires.vppdangngoan.vthiresaudio.playback.mediaservice
 import android.os.Bundle
 
 import androidx.media3.common.AudioAttributes
+import hires.vppdangngoan.vthiresaudio.core.database.SongSort
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -81,12 +82,64 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var queuePersistGeneration = 0L
     private val sleepCompletions = SleepCompletionCounter()
     private val sleepTimerHandler = Handler(Looper.getMainLooper())
+    private var sleepEndsAtMs: Long? = null
+    private var sleepFade = 1f
     private val sleepTimerStop = Runnable {
         if (!destroyed && ::player.isInitialized) {
             recoveryGeneration++
             if (::libraryCallback.isInitialized) libraryCallback.suppressAutoplay()
             player.pause()
+            clearSleepTimer()
         }
+    }
+    private val sleepTick = object : Runnable {
+        override fun run() {
+            val remaining = (sleepEndsAtMs ?: return) - android.os.SystemClock.elapsedRealtime()
+            if (remaining <= 0) { sleepTimerStop.run(); return }
+            fadeForSleep(SleepFade.factor(remaining, isUsbHiFiEnabled()))
+            sleepTimerHandler.postDelayed(this, if (remaining > SleepFade.DURATION_MS) remaining - SleepFade.DURATION_MS else SleepFade.STEP_MS)
+        }
+    }
+
+    private fun isUsbHiFiEnabled() = getSharedPreferences(UsbAudioPolicy.PREFS, MODE_PRIVATE).getBoolean(UsbAudioPolicy.KEY_HIFI, false)
+
+    private fun fadeForSleep(factor: Float) {
+        if (sleepFade == factor) return
+        sleepFade = factor
+        applyReplayGain()
+    }
+
+    private fun startSleepTimer(type: String, value: Int) {
+        clearSleepTimer()
+        when (type) {
+            "time" -> {
+                sleepEndsAtMs = android.os.SystemClock.elapsedRealtime() + value.coerceIn(1, 24 * 60) * 60_000L
+                sleepTick.run()
+            }
+            "songs" -> sleepCompletions.arm(value.coerceIn(1, 999))
+        }
+        publishSleepTimer()
+    }
+
+    private fun clearSleepTimer() {
+        sleepTimerHandler.removeCallbacksAndMessages(null)
+        sleepEndsAtMs = null
+        sleepCompletions.cancel()
+        // The player pauses on its own thread: raising the volume right away could be heard.
+        if (sleepFade != 1f) sleepTimerHandler.postDelayed({ if (sleepEndsAtMs == null) fadeForSleep(1f) }, 300L)
+        publishSleepTimer()
+    }
+
+    private fun publishSleepTimer() {
+        if (destroyed || !::player.isInitialized) return
+        // Stops exactly at the end of the last song, without a moment of the next one.
+        player.pauseAtEndOfMediaItems = sleepCompletions.endsWithCurrentSong
+        mediaLibrarySession?.setSessionExtras(SleepTimerState(sleepEndsAtMs, sleepCompletions.remaining.takeIf { it > 0 }).toBundle())
+    }
+
+    private fun countSongForSleep() {
+        if (sleepCompletions.remaining == 0) return
+        if (sleepCompletions.completed()) sleepTimerHandler.post(sleepTimerStop) else publishSleepTimer()
     }
     private val knownAudioDeviceIds = HashSet<Int>()
     private val usbAudioCallback = object : android.media.AudioDeviceCallback() {
@@ -359,7 +412,7 @@ class PlaybackService : MediaLibraryService() {
                 historyToken++
                 historyPosition = 0L
                 historyDuration = 0L
-                if (completed && sleepCompletions.completed()) sleepTimerHandler.post(sleepTimerStop)
+                if (completed) countSongForSleep()
                 listeningRule.reset(mediaItem?.mediaId)
                 recoveryGeneration++
                 audioSinkRecoveryAttempted = false
@@ -381,7 +434,7 @@ class PlaybackService : MediaLibraryService() {
                 if (playbackState == Player.STATE_ENDED) {
                     snapshotHistoryPosition()
                     finishActiveHistory(true)
-                    if (sleepCompletions.completed()) sleepTimerHandler.post(sleepTimerStop)
+                    countSongForSleep()
                 }
             }
 
@@ -410,6 +463,10 @@ class PlaybackService : MediaLibraryService() {
                     savePlaybackPosition()
                     historyWriter.progress(historyToken, historyPosition)
                     if (::libraryCallback.isInitialized) libraryCallback.suppressAutoplay()
+                    if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                        finishActiveHistory(true)
+                        clearSleepTimer()
+                    }
                 }
                 // USER_REQUEST also represents a real pause from our UI,
                 // notification or headset. A short time since play does not
@@ -440,7 +497,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onVolumeChanged(volume: Float) {
-                DiagnosticLog.record(applicationContext, "player-volume", "value=$volume")
+                if (sleepFade == 1f) DiagnosticLog.record(applicationContext, "player-volume", "value=$volume")
                 if (player.playWhenReady && volume <= 0.001f) {
                     ensureAudiblePlayerVolume("unexpected-zero")
                 }
@@ -453,7 +510,7 @@ class PlaybackService : MediaLibraryService() {
                 val action = recovery.onError(item.mediaId, failure, wantsToPlay = player.playWhenReady, online = isOnline(),
                     hasNext = player.mediaItemCount > 1 && player.hasNextMediaItem())
                 DiagnosticLog.record(applicationContext, "playback-recovery", "failure=$failure action=$action")
-                val message = PlaybackPresentation.friendlyError(error, item.mediaId)
+                val message = PlaybackPresentation.friendlyError(error, item.mediaId, AppLanguage.isVietnamese(applicationContext))
                 when (action) {
                     is PlaybackRecovery.Action.Retry -> retryCurrentSong(action.delayMs)
                     PlaybackRecovery.Action.Skip -> {
@@ -782,10 +839,12 @@ class PlaybackService : MediaLibraryService() {
         val prefs = getSharedPreferences(UsbAudioPolicy.PREFS, MODE_PRIVATE)
         val mode = if (prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false)) ReplayGainMode.OFF
         else ReplayGainMode.from(prefs.getString(ReplayGain.KEY_MODE, null))
-        val volume = ReplayGain.volumeFor(mode, replayGainTags, prefs.getInt(ReplayGain.KEY_UNTAGGED_DB, 0))
+        val gain = ReplayGain.volumeFor(mode, replayGainTags, prefs.getInt(ReplayGain.KEY_UNTAGGED_DB, 0))
+        val fade = if (prefs.getBoolean(UsbAudioPolicy.KEY_HIFI, false)) 1f else sleepFade
+        val volume = if (fade == 1f) gain else (gain * fade).coerceAtLeast(MIN_FADE_VOLUME)
         if (player.volume != volume) {
             player.volume = volume
-            DiagnosticLog.record(applicationContext, "replaygain", "mode=${mode.key} volume=${"%.3f".format(volume)} tagged=${!replayGainTags.isEmpty}")
+            if (fade == 1f) DiagnosticLog.record(applicationContext, "replaygain", "mode=${mode.key} volume=${"%.3f".format(volume)} tagged=${!replayGainTags.isEmpty}")
         }
     }
 
@@ -1063,6 +1122,7 @@ class PlaybackService : MediaLibraryService() {
                 val quality = args.getString("quality").orEmpty().ifBlank { "all" }
                 val query = args.getString("query").orEmpty()
                 val shuffle = args.getBoolean("shuffle", false)
+                val sort = SongSort.from(args.getString("sort"))
                 val startPlayback = args.getBoolean("start_playback", true)
                 invalidateQueue()
                 val token = queueGate.begin(startPlayback)
@@ -1071,7 +1131,10 @@ class PlaybackService : MediaLibraryService() {
                 executor.execute {
                     try {
                         val trackDao = MusicDatabaseProvider.get(context).trackDao()
-                        val selected = runBlocking { trackDao.queueStart(sourceType, quality, query, selectedUri, shuffle) }
+                        val selected = runBlocking {
+                            val first = if (selectedUri.isBlank() && !shuffle && sort != SongSort.TITLE) trackDao.sortedQueueSnapshot(sort, sourceType, quality, query).firstOrNull()?.uri else selectedUri
+                            trackDao.queueStart(sourceType, quality, query, first.orEmpty(), shuffle)
+                        }
                             ?: throw IllegalArgumentException("The selected song no longer matches the library filter")
                         val firstApplied = SettableFuture.create<Boolean>()
                         mainHandler.post {
@@ -1092,15 +1155,8 @@ class PlaybackService : MediaLibraryService() {
                         }
                         // A single lightweight SELECT avoids OFFSET races. The selected
                         // item is already preparing while the rest of the queue is built.
-                        val snapshot = runBlocking { trackDao.queueSnapshot(sourceType, quality, query) }
-                        val rest = snapshot.filter { it.id != selected.id }
-                        val ordered = if (selectedUri.isBlank()) rest else {
-                            val (sameArtist, others) = rest.partition {
-                                (!it.albumArtist.isNullOrBlank() && it.albumArtist == selected.albumArtist) ||
-                                    (it.artistId != null && it.artistId == selected.artistId)
-                            }
-                            sameArtist + others
-                        }
+                        val snapshot = runBlocking { trackDao.sortedQueueSnapshot(sort, sourceType, quality, query) }
+                        val ordered = libraryQueueRest(snapshot, selected, sort, picked = selectedUri.isNotBlank())
                         // The service shares the UI's main thread, and every timeline change
                         // is copied to the app's controller, the platform session (SystemUI,
                         // Bluetooth) and the saved queue. Adding a whole large library in
@@ -1130,13 +1186,7 @@ class PlaybackService : MediaLibraryService() {
             if (customCommand.customAction == SLEEP_TIMER_ACTION) {
                 val type = args.getString("sleep_type").orEmpty()
                 val value = args.getInt("sleep_value", 0)
-                service.sleepTimerHandler.removeCallbacks(service.sleepTimerStop)
-                service.sleepCompletions.cancel()
-                when (type) {
-                    "time" -> service.sleepTimerHandler.postDelayed(service.sleepTimerStop, value.coerceIn(1, 24 * 60) * 60_000L)
-                    "songs" -> service.sleepCompletions.arm(value.coerceIn(1, 999))
-                    "cancel" -> service.sleepCompletions.cancel()
-                }
+                service.startSleepTimer(type, value)
                 DiagnosticLog.record(context, "sleep-timer", "$type=$value")
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
@@ -1374,3 +1424,5 @@ class PlaybackService : MediaLibraryService() {
 
 }
 
+/** Above the level the service takes for a silent player and corrects. */
+private const val MIN_FADE_VOLUME = .002f

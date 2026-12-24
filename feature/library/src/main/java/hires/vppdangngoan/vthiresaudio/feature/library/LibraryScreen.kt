@@ -3,6 +3,9 @@ package hires.vppdangngoan.vthiresaudio.feature.library
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,8 +46,6 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import hires.vppdangngoan.vthiresaudio.core.database.*
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
-import hires.vppdangngoan.vthiresaudio.source.navidrome.NavidromeDownloadManager
-import hires.vppdangngoan.vthiresaudio.source.navidrome.enqueueNavidromeDownload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -91,7 +92,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     }
     LaunchedEffect(requestedKind) { viewModel.groupKind.value = requestedKind }
     val groupResult = if (grouping) viewModel.groups.collectAsStateWithLifecycle<LibraryGroupResult?>(null).value else null
-    val loadedGroups = groupResult?.takeIf { it.kind == requestedKind && it.filter == displayedFilter }?.rows
+    val loadedGroups = groupResult?.takeIf { it.kind == requestedKind && it.filter == displayedFilter.songs }?.rows
     val groups = loadedGroups.orEmpty()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -118,23 +119,22 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
     if (exclusionsOpen) LibraryExclusionsDialog(vietnamese, sources.associate { it.id to it.name }, onDismiss = { exclusionsOpen = false })
     fun playFiltered(selected: TrackEntity? = null, shuffle: Boolean = false) {
         val filter = displayedFilter
-        player.playLibraryQueue(filter.source, selected?.uri.orEmpty(), shuffle, filter.quality, filter.query)
+        player.playLibraryQueue(filter.source, selected?.uri.orEmpty(), shuffle, filter.quality, filter.query, filter.sort.key)
     }
 
-    fun enqueue(track: TrackEntity, playNext: Boolean) {
-        scope.launch {
-            val item = withContext(Dispatchers.Default) {
-                buildPlaybackQueue(context, listOf(track.asDomain()), 0).items.firstOrNull()
-            } ?: return@launch
-            if (playNext) player.playNext(item) else player.addToQueue(item)
-        }
-    }
+    val storedSelection by viewModel.selection.collectAsStateWithLifecycle()
+    val selected = if (storedSelection.filter == displayedFilter.songs) storedSelection.ids else emptyList()
+    val clearSelection = { viewModel.selection.value = storedSelection.copy(ids = emptyList()) }
+    val selecting = selected.isNotEmpty() && LibraryTab.entries[tab] == LibraryTab.SONGS
+    val actions = rememberSongActions(player, vietnamese, onDone = clearSelection)
+    androidx.activity.compose.BackHandler(selecting) { clearSelection() }
 
     // Compact chrome: search and filters stay out of the way until asked for,
     // so the track list gets nearly the whole screen.
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotEmpty()) }
     var showFilters by remember { mutableStateOf(false) }
-    val filtersActive = quality != "all"
+    val sort by viewModel.sort.collectAsStateWithLifecycle()
+    val filtersActive = quality != "all" || sort != SongSort.TITLE
     // An album is played in disc/track order, so a shuffle mode left on would scramble it.
     val playAll: () -> Unit = {
         val filter = displayedFilter
@@ -148,16 +148,51 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
         }
     }
     val shuffleAll: () -> Unit = { playFiltered(shuffle = true) }
-    val summary = libraryFilterSummary(vietnamese, songCount, quality)
+    val summary = libraryFilterSummary(vietnamese, songCount, quality, sort)
     val selectSource: (String) -> Unit = { viewModel.source.value = it }
     val closeSearch: () -> Unit = { viewModel.query.value = ""; searchOpen = false }
-    if (showFilters) LibraryFilterSheet(vietnamese, quality, onQuality = { viewModel.quality.value = it }, onDismiss = { showFilters = false })
+    if (showFilters) LibraryFilterSheet(vietnamese, quality, sort, onQuality = { viewModel.quality.value = it }, onSort = viewModel::sortBy, onDismiss = { showFilters = false })
+
+    val tabContent: @Composable () -> Unit = {
+        when (LibraryTab.entries[tab]) {
+            LibraryTab.SONGS -> AlphabetSongsList(requireNotNull(pagedSongs), letterIndexes, displayedFilter.sort, artworkDao, vietnamese, isLandscape, selected,
+                onPlayAll = playAll,
+                onShuffle = shuffleAll,
+                onTrack = { if (selecting) viewModel.selection.value = SongSelection(displayedFilter.songs, selected.toggled(it.id)) else playFiltered(it) },
+                onSelect = { viewModel.selection.value = SongSelection(displayedFilter.songs, selected.toggled(it.id)) },
+                actions = actions,
+            )
+            LibraryTab.PLAYLISTS -> PlaylistLibraryContent(player, Modifier.fillMaxSize(), navController)
+            LibraryTab.FOLDERS -> GroupList(groups, artworkDao, Icons.Default.Folder, isLandscape, onExclude = { excludeFolder(it) }, vietnamese = vietnamese) { name -> navController?.navigate("collection/folder/${Uri.encode(name.orEmpty())}") }
+            LibraryTab.ARTISTS -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese) { openCollection(if (it == null) "artist_unknown" else "artist", it ?: unknown(vietnamese, "artist")) }
+            LibraryTab.ALBUMS -> AlbumGrid(groups, artworkDao) { openCollection("album_id", it.toString()) }
+            LibraryTab.GENRES -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese, unknownKind = "genre") { openCollection(if (it == null) "genre_unknown" else "genre", it ?: unknown(vietnamese, "genre")) }
+            LibraryTab.YEARS -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese, unknownKind = "year") { openCollection(if (it == null) "year_unknown" else "year", it ?: unknown(vietnamese, "year")) }
+        }
+        val initialLoading = grouping && loadedGroups == null
+        androidx.compose.animation.AnimatedVisibility(
+            visible = initialLoading,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(400)),
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(400)),
+        ) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.82f)), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    CircularProgressIndicator(color = LibraryAccent, strokeWidth = 4.dp)
+                    Text(if (vietnamese) "Đang tải thư viện…" else "Loading library…", color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+    }
+    val selectionBar: @Composable () -> Unit = {
+        SelectionBar(selected, actions, canDownload = sources.any { it.type == "navidrome" }, vi = vietnamese,
+            onSelectAll = { val filter = displayedFilter; scope.launch { viewModel.selection.value = SongSelection(filter.songs, viewModel.allIds(filter)) } }, onClear = clearSelection)
+    }
 
     Column(modifier.fillMaxSize()) {
         val labels = if (vietnamese) listOf("Bài hát", "Playlist", "Thư mục", "Nghệ sĩ", "Album", "Thể loại", "Năm") else listOf("Songs", "Playlists", "Folders", "Artists", "Albums", "Genres", "Years")
 
         if (isLandscape) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selecting) selectionBar() else Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 LibraryTitle(vietnamese, source, sourcesInUse, summary, compact = true, onSource = selectSource)
                 if (searchOpen) {
                     SearchField(query, { viewModel.query.value = it }, vietnamese, Modifier.weight(1f), compact = true, autoFocus = true, onClose = closeSearch)
@@ -174,42 +209,10 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                Box(Modifier.fillMaxSize()) {
-                    when (LibraryTab.entries[tab]) {
-                        LibraryTab.SONGS -> AlphabetSongsList(requireNotNull(pagedSongs), letterIndexes, artworkDao, vietnamese, isLandscape,
-                            onPlayAll = {},
-                            onShuffle = {},
-                            onTrack = { playFiltered(it) },
-                            onFavorite = { track -> scope.launch { db.trackDao().setFavorite(track.id, !track.isFavorite) } },
-                            onDownload = { track -> scope.launch { enqueueNavidromeDownload(context, track.uri.removePrefix("navidrome://"), track.title, track.artistName ?: track.albumArtist) } },
-                            onPlayNext = { enqueue(it, true) },
-                            onAddToQueue = { enqueue(it, false) },
-                        onExclude = { removal = LibraryRemovalRequest(it.title, listOf(it), folder = false) },
-                        )
-                        LibraryTab.PLAYLISTS -> PlaylistLibraryContent(player, Modifier.fillMaxSize(), navController)
-                        LibraryTab.FOLDERS -> GroupList(groups, artworkDao, Icons.Default.Folder, isLandscape, onExclude = { excludeFolder(it) }, vietnamese = vietnamese) { name -> navController?.navigate("collection/folder/${Uri.encode(name.orEmpty())}") }
-                        LibraryTab.ARTISTS -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese) { openCollection(if (it == null) "artist_unknown" else "artist", it ?: unknown(vietnamese, "artist")) }
-                        LibraryTab.ALBUMS -> AlbumGrid(groups, artworkDao) { openCollection("album_id", it.toString()) }
-                        LibraryTab.GENRES -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese, unknownKind = "genre") { openCollection(if (it == null) "genre_unknown" else "genre", it ?: unknown(vietnamese, "genre")) }
-                        LibraryTab.YEARS -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese, unknownKind = "year") { openCollection(if (it == null) "year_unknown" else "year", it ?: unknown(vietnamese, "year")) }
-                    }
-                    val initialLoading = grouping && loadedGroups == null
-                    androidx.compose.animation.AnimatedVisibility(
-    visible = initialLoading,
-    enter = androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(400)),
-    exit = androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(400))
-) {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.82f)), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            CircularProgressIndicator(color = LibraryAccent, strokeWidth = 4.dp)
-            Text(if (vietnamese) "Đang tải thư viện…" else "Loading library…", color = MaterialTheme.colorScheme.onSurface)
-        }
-    }
-}
-                }
+                tabContent()
             }
         } else {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selecting) selectionBar() else Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 LibraryTitle(vietnamese, source, sourcesInUse, summary, compact = false, onSource = selectSource, modifier = Modifier.weight(1f))
                 LibraryActions(vietnamese, searchOpen, filtersActive, onSearch = { if (searchOpen) closeSearch() else searchOpen = true }, onFilters = { showFilters = true }, nav = navController, openPlaylists = { tab = LibraryTab.PLAYLISTS.ordinal }, onExclusions = { exclusionsOpen = true })
             }
@@ -222,37 +225,7 @@ fun LibraryScreen(modifier: Modifier = Modifier, vietnamese: Boolean = true, nav
                 }) }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (LibraryTab.entries[tab]) {
-                    LibraryTab.SONGS -> AlphabetSongsList(requireNotNull(pagedSongs), letterIndexes, artworkDao, vietnamese, isLandscape,
-                        onPlayAll = playAll,
-                        onShuffle = shuffleAll,
-                        onTrack = { playFiltered(it) },
-                        onFavorite = { track -> scope.launch { db.trackDao().setFavorite(track.id, !track.isFavorite) } },
-                        onDownload = { track -> scope.launch { enqueueNavidromeDownload(context, track.uri.removePrefix("navidrome://"), track.title, track.artistName ?: track.albumArtist) } },
-                        onPlayNext = { enqueue(it, true) },
-                        onAddToQueue = { enqueue(it, false) },
-                        onExclude = { removal = LibraryRemovalRequest(it.title, listOf(it), folder = false) },
-                    )
-                    LibraryTab.PLAYLISTS -> PlaylistLibraryContent(player, Modifier.fillMaxSize(), navController)
-                    LibraryTab.FOLDERS -> GroupList(groups, artworkDao, Icons.Default.Folder, isLandscape, onExclude = { excludeFolder(it) }, vietnamese = vietnamese) { name -> navController?.navigate("collection/folder/${Uri.encode(name.orEmpty())}") }
-                    LibraryTab.ARTISTS -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese) { openCollection(if (it == null) "artist_unknown" else "artist", it ?: unknown(vietnamese, "artist")) }
-                    LibraryTab.ALBUMS -> AlbumGrid(groups, artworkDao) { openCollection("album_id", it.toString()) }
-                    LibraryTab.GENRES -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese, unknownKind = "genre") { openCollection(if (it == null) "genre_unknown" else "genre", it ?: unknown(vietnamese, "genre")) }
-                    LibraryTab.YEARS -> GroupList(groups, artworkDao, landscape = isLandscape, vietnamese = vietnamese, unknownKind = "year") { openCollection(if (it == null) "year_unknown" else "year", it ?: unknown(vietnamese, "year")) }
-                }
-                val initialLoading = grouping && loadedGroups == null
-                androidx.compose.animation.AnimatedVisibility(
-    visible = initialLoading,
-    enter = androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(400)),
-    exit = androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(400))
-) {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.82f)), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            CircularProgressIndicator(color = LibraryAccent, strokeWidth = 4.dp)
-            Text(if (vietnamese) "Đang tải thư viện…" else "Loading library…", color = MaterialTheme.colorScheme.onSurface)
-        }
-    }
-}
+                tabContent()
             }
         }
     }
@@ -323,9 +296,10 @@ private fun sourceIcon(key: String): ImageVector = when (key) {
     }
 }
 
-private fun libraryFilterSummary(vi: Boolean, count: Int, quality: String): String {
+private fun libraryFilterSummary(vi: Boolean, count: Int, quality: String, sort: SongSort): String {
     val parts = mutableListOf(if (vi) "$count bài hát" else "$count songs")
     if (quality != "all") parts += qualityLabel(vi, quality)
+    if (sort != SongSort.TITLE) parts += sortLabel(vi, sort)
     return parts.joinToString(" · ")
 }
 
@@ -346,14 +320,25 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
     else -> key
 }
 
+private fun sortLabel(vi: Boolean, sort: SongSort) = when (sort) {
+    SongSort.TITLE -> if (vi) "Tên bài" else "Title"
+    SongSort.ADDED -> if (vi) "Mới thêm" else "Recently added"
+    SongSort.PLAYED -> if (vi) "Nghe nhiều" else "Most played"
+    SongSort.ARTIST -> if (vi) "Nghệ sĩ" else "Artist"
+    SongSort.DURATION -> if (vi) "Dài nhất" else "Longest"
+    SongSort.QUALITY -> if (vi) "Chất lượng cao nhất" else "Best quality"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun LibraryFilterSheet(vi: Boolean, quality: String, onQuality: (String) -> Unit, onDismiss: () -> Unit) {
+@Composable private fun LibraryFilterSheet(vi: Boolean, quality: String, sort: SongSort, onQuality: (String) -> Unit, onSort: (SongSort) -> Unit, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (vi) "Phân loại nhạc" else "Music type", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                if (quality != "all") TextButton({ onQuality("all") }) { Text(if (vi) "Đặt lại" else "Reset") }
+                Text(if (vi) "Sắp xếp và lọc" else "Sort and filter", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                if (quality != "all" || sort != SongSort.TITLE) TextButton({ onQuality("all"); onSort(SongSort.TITLE) }) { Text(if (vi) "Đặt lại" else "Reset") }
             }
+            Text(if (vi) "SẮP XẾP BÀI HÁT" else "SORT SONGS", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterOptionRow(SongSort.entries.map { it.key to sortLabel(vi, it) }, sort.key) { onSort(SongSort.from(it)) }
             Text(if (vi) "CHẤT LƯỢNG" else "QUALITY", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             FilterOptionRow(listOf("all", "hires", "lossless", "lossy").map { it to qualityLabel(vi, it) }, quality, onQuality)
         }
@@ -393,68 +378,27 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
     else Button(click, modifier.heightIn(min = 42.dp), enabled = enabled, shape = CircleShape, contentPadding = padding) { Icon(icon, null); Spacer(Modifier.width(6.dp)); Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge) }
 }
 
-@Composable private fun TrackRow(track: TrackEntity, artworkDao: ArtworkDao, click: () -> Unit, favorite: () -> Unit, download: () -> Unit, playNext: () -> Unit = {}, addToQueue: () -> Unit = {}, onExclude: (() -> Unit)? = null, vietnamese: Boolean = true) {
-    var menu by remember { mutableStateOf(false) }
-    var showAddToPlaylist by remember { mutableStateOf(false) }
-
-    Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Artwork(track.artworkId, artworkDao, 50.dp, RoundedCornerShape(12.dp))
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable private fun TrackRow(track: TrackEntity, artworkDao: ArtworkDao, selecting: Boolean, isSelected: Boolean, actions: SongActions, vi: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(if (isSelected) LibraryAccent.copy(alpha = .16f) else Color.Transparent)
+            .combinedClickable(onLongClickLabel = if (vi) "Chọn bài hát" else "Select song", onLongClick = onLongClick, onClick = onClick)
+            .semantics { if (selecting) selected = isSelected }
+            .padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            Artwork(track.artworkId, artworkDao, 50.dp, RoundedCornerShape(12.dp))
+            if (isSelected) Box(Modifier.matchParentSize().clip(RoundedCornerShape(12.dp)).background(LibraryAccent.copy(alpha = .8f)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.onPrimary) }
+        }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(track.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(track.artistName ?: track.albumArtist, formatLabel(track.codec)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (isHiRes(track)) Surface(color = HiResGold.copy(.14f), shape = CircleShape, border = androidx.compose.foundation.BorderStroke(1.dp, HiResGold.copy(.5f))) { Text("HI-RES", Modifier.padding(horizontal = 7.dp, vertical = 2.dp), color = HiResGold, style = MaterialTheme.typography.labelSmall) }
         Text(duration(track.durationMs), Modifier.padding(start = 9.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box { IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, if (vietnamese) "Tùy chọn bài hát ${track.title}" else "Song options ${track.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-            DropdownMenu(menu, { menu = false }) {
-                val vi = vietnamese
-                DropdownMenuItem({ Text(if (vi) "Phát tiếp theo" else "Play next") }, { menu = false; playNext() }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) })
-                DropdownMenuItem({ Text(if (vi) "Thêm vào hàng đợi" else "Add to queue") }, { menu = false; addToQueue() }, leadingIcon = { Icon(Icons.Default.QueueMusic, null) })
-                DropdownMenuItem({ Text(if (track.isFavorite) (if (vi) "Bỏ yêu thích" else "Remove from favorites") else (if (vi) "Yêu thích" else "Add to favorites")) }, { menu = false; favorite() }, leadingIcon = { Icon(Icons.Default.Favorite, null) })
-                DropdownMenuItem({ Text(if (vi) "Thêm vào danh sách phát" else "Add to playlist") }, { menu = false; showAddToPlaylist = true }, leadingIcon = { Icon(Icons.Default.QueueMusic, null) })
-                if (onExclude != null) DropdownMenuItem({ Text(if (vi) "Loại khỏi thư viện" else "Exclude from library") }, { menu = false; onExclude() }, leadingIcon = { Icon(Icons.Default.VisibilityOff, null) })
-                if (track.uri.startsWith("navidrome://")) {
-                    // Checked off the main thread: it touches the download cache on disk.
-                    val context = LocalContext.current
-                    val cached by produceState<Boolean?>(null, track.uri) {
-                        value = withContext(Dispatchers.IO) { NavidromeDownloadManager(context).cachedFile(track.uri.removePrefix("navidrome://")) != null }
-                    }
-                    if (cached == false) DropdownMenuItem({ Text(if (vi) "Tải về" else "Download") }, { menu = false; download() })
-                }
-            }
-        }
-    }
-
-    if (showAddToPlaylist) {
-        val context = LocalContext.current
-        val db = remember(context) { MusicDatabaseProvider.get(context) }
-        val playlists by db.playlistDao().observeAll().collectAsStateWithLifecycle(emptyList())
-        val scope = rememberCoroutineScope()
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showAddToPlaylist = false },
-            title = { Text(if (vietnamese) "Thêm vào danh sách phát" else "Add to playlist") },
-            text = {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-                    items(playlists, key = { it.id }) { playlist ->
-                        Text(playlist.name, Modifier.fillMaxWidth().clickable {
-                            scope.launch {
-                                db.playlistDao().appendTrack(playlist.id, track.id)
-                                showAddToPlaylist = false
-                            }
-                        }.padding(16.dp))
-                    }
-                }
-            },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { showAddToPlaylist = false }) { Text(if (vietnamese) "Đóng" else "Close") } }
-        )
-    }
-}
-
-@Composable private fun PlaylistList(names: List<String>, vi: Boolean, open: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { CollectionRow(if (vi) "Yêu thích" else "Favorites", null, null, Icons.Default.Favorite, open) }
-        items(names, key = { it }) { CollectionRow(it, null, null, Icons.Default.QueueMusic, open) }
-        item { Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(20.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Add, null, tint = LibraryAccent); Spacer(Modifier.width(15.dp)); Text(if (vi) "Playlist mới" else "New playlist", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface) } }
+        if (selecting) Spacer(Modifier.width(12.dp)) else SongMenuButton(track.id, track.title, track.uri, track.isFavorite, actions, vi)
     }
 }
 
@@ -496,7 +440,7 @@ private fun qualityLabel(vi: Boolean, key: String) = when (key) {
 @Composable private fun AlbumGrid(albums: List<LibraryGroup>, artworkDao: ArtworkDao, click: (Long) -> Unit) {
     LazyVerticalGrid(GridCells.Adaptive(154.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         items(albums, key = { requireNotNull(it.albumId) }, contentType = { "album" }) { album ->
-            Column(Modifier.clip(RoundedCornerShape(20.dp)).clickable { click(requireNotNull(album.albumId)) }) {
+            Column(Modifier.clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).clickable { click(requireNotNull(album.albumId)) }) {
                 Box(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(18.dp), spotColor = Color.Black.copy(alpha = .4f))) {
                     Artwork(album.artworkId, artworkDao, 154.dp, RoundedCornerShape(18.dp), Modifier.fillMaxWidth())
                     Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = .10f), RoundedCornerShape(18.dp)))
@@ -520,7 +464,7 @@ internal fun isHiRes(track: TrackEntity) = track.qualityCategory == "Hires"
     val model by produceState(hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels.cached(id), id) {
         value = hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels.load(dao, id)
     }
-    if (model != null) AsyncImage(model = model, contentDescription = "Album artwork", modifier = modifier.then(Modifier.size(size)).clip(shape), contentScale = ContentScale.Crop)
+    if (model != null) AsyncImage(model = model, contentDescription = null, modifier = modifier.then(Modifier.size(size)).clip(shape), contentScale = ContentScale.Crop)
     else Box(modifier.then(Modifier.size(size)).clip(shape).background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.tertiaryContainer))), contentAlignment = Alignment.Center) { Text("♫", color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.headlineSmall) }
 }
 
@@ -528,17 +472,16 @@ internal fun isHiRes(track: TrackEntity) = track.qualityCategory == "Hires"
 private fun AlphabetSongsList(
     songs: LazyPagingItems<TrackEntity>,
     letterIndexes: Map<Char, Int>,
+    sort: SongSort,
     artworkDao: ArtworkDao,
     vi: Boolean,
     landscape: Boolean,
+    selected: List<Long>,
     onPlayAll: () -> Unit,
     onShuffle: () -> Unit,
     onTrack: (TrackEntity) -> Unit,
-    onFavorite: (TrackEntity) -> Unit,
-    onDownload: (TrackEntity) -> Unit,
-    onPlayNext: (TrackEntity) -> Unit,
-    onAddToQueue: (TrackEntity) -> Unit,
-    onExclude: (TrackEntity) -> Unit,
+    onSelect: (TrackEntity) -> Unit,
+    actions: SongActions,
 ) {
     if (songs.itemCount == 0) {
         when (songs.loadState.refresh) {
@@ -549,8 +492,12 @@ private fun AlphabetSongsList(
         return
     }
 
-    val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
+    val selectedIds = remember(selected) { selected.toHashSet() }
+    val row: @Composable (TrackEntity) -> Unit = { track ->
+        TrackRow(track, artworkDao, selectedIds.isNotEmpty(), track.id in selectedIds, actions, vi, { onTrack(track) }, { onSelect(track) })
+    }
+    // Another order is another list: start at its top.
+    val (listState, gridState) = key(sort) { rememberLazyListState() to rememberLazyGridState() }
     val scope = rememberCoroutineScope()
     val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
     var draggingLetter by remember { mutableStateOf<Char?>(null) }
@@ -626,7 +573,7 @@ private fun AlphabetSongsList(
     Box(Modifier.fillMaxSize()) {
         if (landscape) {
             Row(Modifier.fillMaxSize()) {
-                AlphabetScroller()
+                if (sort == SongSort.TITLE) AlphabetScroller()
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(320.dp),
                     state = gridState,
@@ -636,13 +583,13 @@ private fun AlphabetSongsList(
                 ) {
                     items(songs.itemCount, key = songs.itemKey { it.id }, contentType = songs.itemContentType { "song" }) { index ->
                         val track = songs[index]
-                        if (track == null) Box(Modifier.fillMaxWidth().height(74.dp)) else TrackRow(track, artworkDao, { onTrack(track) }, { onFavorite(track) }, { onDownload(track) }, { onPlayNext(track) }, { onAddToQueue(track) }, onExclude = { onExclude(track) }, vietnamese = vi)
+                        if (track == null) Box(Modifier.fillMaxWidth().height(74.dp)) else row(track)
                     }
                 }
             }
         } else {
             Row(Modifier.fillMaxSize()) {
-                AlphabetScroller()
+                if (sort == SongSort.TITLE) AlphabetScroller()
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -656,7 +603,7 @@ private fun AlphabetSongsList(
                     }
                     items(songs.itemCount, key = songs.itemKey { it.id }, contentType = songs.itemContentType { "song" }) { index ->
                         val track = songs[index]
-                        if (track == null) Box(Modifier.fillMaxWidth().height(74.dp)) else TrackRow(track, artworkDao, { onTrack(track) }, { onFavorite(track) }, { onDownload(track) }, { onPlayNext(track) }, { onAddToQueue(track) }, onExclude = { onExclude(track) }, vietnamese = vi)
+                        if (track == null) Box(Modifier.fillMaxWidth().height(74.dp)) else row(track)
                     }
                 }
             }

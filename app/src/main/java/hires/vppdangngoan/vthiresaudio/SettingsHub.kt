@@ -1,4 +1,5 @@
 package hires.vppdangngoan.vthiresaudio
+import hires.vppdangngoan.vthiresaudio.core.common.ThemeMode
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import hires.vppdangngoan.vthiresaudio.ui.theme.neumorphism
@@ -720,16 +721,24 @@ fun PlaybackSettingsScreen(vietnamese: Boolean) {
     }
 }
 
+internal fun themeModeLabel(mode: ThemeMode, vi: Boolean) = when (mode) {
+    ThemeMode.SYSTEM -> if (vi) "Theo hệ thống" else "System"
+    ThemeMode.LIGHT -> if (vi) "Sáng" else "Light"
+    ThemeMode.DARK -> if (vi) "Tối" else "Dark"
+}
+
 @Composable
 fun AppearanceSettingsScreen(
     vietnamese: Boolean,
-    darkTheme: Boolean,
+    themeMode: ThemeMode,
     visualMode: Boolean,
-    onDarkThemeChange: (Boolean) -> Unit,
+    onThemeChange: (ThemeMode) -> Unit,
     onVietnameseChange: (Boolean) -> Unit,
     onVisualModeChange: (Boolean) -> Unit,
     dynamicColor: Boolean = false,
     onDynamicColorChange: (Boolean) -> Unit = {},
+    pureBlack: Boolean = false,
+    onPureBlackChange: (Boolean) -> Unit = {},
 ) {
     val vi = vietnamese
     SettingsPage(
@@ -740,8 +749,15 @@ fun AppearanceSettingsScreen(
         SettingsSectionLabel(if (vi) "Chủ đề" else "Theme")
         SettingsGroup {
             SettingsBlock {
-                SettingsSegmented(listOf("light" to (if (vi) "Sáng" else "Light"), "dark" to (if (vi) "Tối" else "Dark")), if (darkTheme) "dark" else "light") { onDarkThemeChange(it == "dark") }
+                SettingsSegmented(ThemeMode.entries.map { it.key to themeModeLabel(it, vi) }, themeMode.key) { key -> onThemeChange(ThemeMode.entries.first { it.key == key }) }
             }
+            SettingsDivider()
+            SettingsSwitchRow(
+                if (vi) "Nền đen tuyệt đối" else "Pure black background",
+                if (vi) "Khi giao diện tối: tiết kiệm pin trên màn hình OLED" else "In the dark theme: saves battery on OLED screens",
+                pureBlack,
+                onCheckedChange = onPureBlackChange,
+            )
             SettingsDivider()
             SettingsSwitchRow(
                 if (vi) "Hiệu ứng trực quan" else "Visual effects",

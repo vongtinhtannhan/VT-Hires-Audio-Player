@@ -50,6 +50,7 @@ import hires.vppdangngoan.vthiresaudio.core.database.ArtworkFileStore
 import hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels
 import hires.vppdangngoan.vthiresaudio.core.database.AutoPlaylistSummary
 import hires.vppdangngoan.vthiresaudio.core.database.asDomain
+import hires.vppdangngoan.vthiresaudio.feature.player.tr
 import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
 import androidx.compose.foundation.lazy.grid.*
 
@@ -93,7 +94,7 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Tên playlist mới") },
+                label = { Text(tr("Tên playlist mới", "New playlist name")) },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 shape = RoundedCornerShape(18.dp),
@@ -111,7 +112,7 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                 modifier = Modifier.padding(top = 8.dp).height(52.dp),
                 shape = CircleShape,
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Thêm")
+                Icon(Icons.Default.Add, contentDescription = tr("Tạo playlist", "Create playlist"))
             }
         }
 
@@ -130,17 +131,17 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                    Text("TỰ ĐỘNG", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.primary)
+                    Text(tr("TỰ ĐỘNG", "AUTOMATIC"), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.primary)
                 }
-                item { AutoPlaylistRow("Nghe nhiều", mostPlayed.size, mostPlayed.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "most-played") } }
-                item { AutoPlaylistRow("Mới thêm vào", recentlyAdded.size, recentlyAdded.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "recently-added") } }
-                item { AutoPlaylistRow("Yêu thích", favorites.count, favorites.artworkId) { navController?.navigate("playlist/auto/" + "favorites") } }
+                item { AutoPlaylistRow(tr("Nghe nhiều", "Most played"), mostPlayed.size, mostPlayed.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "most-played") } }
+                item { AutoPlaylistRow(tr("Mới thêm vào", "Recently added"), recentlyAdded.size, recentlyAdded.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "recently-added") } }
+                item { AutoPlaylistRow(tr("Yêu thích", "Favorites"), favorites.count, favorites.artworkId) { navController?.navigate("playlist/auto/" + "favorites") } }
                 item { AutoPlaylistRow("Hi-Res", hires.count, hires.artworkId) { navController?.navigate("playlist/auto/" + "hires") } }
                 item { AutoPlaylistRow("Lossless", lossless.count, lossless.artworkId) { navController?.navigate("playlist/auto/" + "lossless") } }
                 item { AutoPlaylistRow("Lossy", lossy.count, lossy.artworkId) { navController?.navigate("playlist/auto/" + "lossy") } }
 
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                    Text("PLAYLIST CỦA TÔI", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(start = 18.dp, top = 24.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.primary)
+                    Text(tr("PLAYLIST CỦA TÔI", "MY PLAYLISTS"), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(start = 18.dp, top = 24.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.primary)
                 }
                 items(playlists, key = { it.id }) { playlist ->
                     val summary = playlistSummaries[playlist.id]
@@ -152,19 +153,19 @@ fun PlaylistLibraryContent(playbackController: PlaybackController, modifier: Mod
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
                 item {
-                    Text("TỰ ĐỘNG", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.primary)
+                    Text(tr("TỰ ĐỘNG", "AUTOMATIC"), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.primary)
                 }
                 item {
-                    AutoPlaylistRow("Nghe nhiều", mostPlayed.size, mostPlayed.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "most-played") }
-                    AutoPlaylistRow("Mới thêm vào", recentlyAdded.size, recentlyAdded.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "recently-added") }
-                    AutoPlaylistRow("Yêu thích", favorites.count, favorites.artworkId) { navController?.navigate("playlist/auto/" + "favorites") }
+                    AutoPlaylistRow(tr("Nghe nhiều", "Most played"), mostPlayed.size, mostPlayed.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "most-played") }
+                    AutoPlaylistRow(tr("Mới thêm vào", "Recently added"), recentlyAdded.size, recentlyAdded.firstOrNull()?.artworkId) { navController?.navigate("playlist/auto/" + "recently-added") }
+                    AutoPlaylistRow(tr("Yêu thích", "Favorites"), favorites.count, favorites.artworkId) { navController?.navigate("playlist/auto/" + "favorites") }
                     AutoPlaylistRow("Hi-Res", hires.count, hires.artworkId) { navController?.navigate("playlist/auto/" + "hires") }
                     AutoPlaylistRow("Lossless", lossless.count, lossless.artworkId) { navController?.navigate("playlist/auto/" + "lossless") }
                     AutoPlaylistRow("Lossy", lossy.count, lossy.artworkId) { navController?.navigate("playlist/auto/" + "lossy") }
                 }
 
                 item {
-                    Text("PLAYLIST CỦA TÔI", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(start = 18.dp, top = 24.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.primary)
+                    Text(tr("PLAYLIST CỦA TÔI", "MY PLAYLISTS"), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), modifier = Modifier.padding(start = 18.dp, top = 24.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.primary)
                 }
                 items(playlists, key = { it.id }) { playlist ->
                     val summary = playlistSummaries[playlist.id]
@@ -211,7 +212,7 @@ private fun AutoPlaylistRow(name: String, count: Int, artworkId: Long?, onClick:
 
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-            Text("${count} bài hát", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr("$count bài hát", if (count == 1) "1 song" else "$count songs"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -277,7 +278,7 @@ private fun PlaylistDetailView(
                         }
                         Column(Modifier.weight(1f)) {
                             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            Text(tracks.size.toString() + if (vietnamese) " bài hát" else " tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tracks.size.toString() + if (vietnamese) " bài hát" else " songs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     actions(true)
@@ -321,7 +322,7 @@ private fun PlaylistDetailView(
                 Column(Modifier.weight(1f)) {
                     Text("PLAYLIST", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = MaterialTheme.colorScheme.primary)
                     Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Text(tracks.size.toString() + if (vietnamese) " bài hát" else " tracks", Modifier.padding(top = 4.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Text(tracks.size.toString() + if (vietnamese) " bài hát" else " songs", Modifier.padding(top = 4.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -432,12 +433,12 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
 
     val tracks by tracksFlow.collectAsStateWithLifecycle(emptyList())
 
-    val titleFlow = remember(type, id) {
+    val titleFlow = remember(type, id, vietnamese) {
         when (type) {
             "auto" -> kotlinx.coroutines.flow.flowOf(when (id) {
-                "most-played" -> "Nghe nhiều"
-                "recently-added" -> "Mới thêm vào"
-                "favorites" -> "Yêu thích"
+                "most-played" -> if (vietnamese) "Nghe nhiều" else "Most played"
+                "recently-added" -> if (vietnamese) "Mới thêm vào" else "Recently added"
+                "favorites" -> if (vietnamese) "Yêu thích" else "Favorites"
                 "hires" -> "Hi-Res"
                 "lossless" -> "Lossless"
                 "lossy" -> "Lossy"
@@ -481,10 +482,10 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
         }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            title = { Text("Thêm bài hát") },
+            title = { Text(tr("Thêm bài hát", "Add songs")) },
             text = {
                 Column {
-                OutlinedTextField(addQuery, { addQuery = it }, singleLine = true, label = { Text("Tìm bài hát") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(addQuery, { addQuery = it }, singleLine = true, label = { Text(tr("Tìm bài hát", "Search songs")) }, modifier = Modifier.fillMaxWidth())
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     items(allTracks, key = { it.id }) { track ->
                         Row(Modifier.fillMaxWidth().clickable {
@@ -498,20 +499,20 @@ fun PlaylistDetailScreenRoute(type: String, id: String, playbackController: Play
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Đóng") }
+                TextButton(onClick = { showAddDialog = false }) { Text(tr("Đóng", "Close")) }
             }
         )
     }
     if (showRenameDialog && type == "custom") {
-        AlertDialog(onDismissRequest = { showRenameDialog = false }, title = { Text("Đổi tên playlist") },
-            text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, label = { Text("Tên playlist") }) },
-            confirmButton = { TextButton(onClick = { scope.launch { id.toLongOrNull()?.let { database.playlistDao().rename(it, renameText.trim()) } }; showRenameDialog = false }) { Text("Lưu") } },
-            dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text("Hủy") } })
+        AlertDialog(onDismissRequest = { showRenameDialog = false }, title = { Text(tr("Đổi tên playlist", "Rename playlist")) },
+            text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, label = { Text(tr("Tên playlist", "Playlist name")) }) },
+            confirmButton = { TextButton(onClick = { scope.launch { id.toLongOrNull()?.let { database.playlistDao().rename(it, renameText.trim()) } }; showRenameDialog = false }) { Text(tr("Lưu", "Save")) } },
+            dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text(tr("Hủy", "Cancel")) } })
     }
     if (showDeleteDialog && type == "custom") {
-        AlertDialog(onDismissRequest = { showDeleteDialog = false }, title = { Text("Xóa playlist?") }, text = { Text("Playlist và danh sách bài hát sẽ bị xóa.") },
-            confirmButton = { TextButton(onClick = { showDeleteDialog = false; scope.launch { id.toLongOrNull()?.let { database.playlistDao().delete(it) }; withContext(Dispatchers.Main) { onDeleted() } } }) { Text("Xóa") } },
-            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("Hủy") } })
+        AlertDialog(onDismissRequest = { showDeleteDialog = false }, title = { Text(tr("Xóa playlist?", "Delete playlist?")) }, text = { Text(tr("Playlist và danh sách bài hát sẽ bị xóa. File nhạc được giữ nguyên.", "The playlist and its song list will be deleted. The music files stay.")) },
+            confirmButton = { TextButton(onClick = { showDeleteDialog = false; scope.launch { id.toLongOrNull()?.let { database.playlistDao().delete(it) }; withContext(Dispatchers.Main) { onDeleted() } } }) { Text(tr("Xóa", "Delete")) } },
+            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text(tr("Hủy", "Cancel")) } })
     }
 
     PlaylistDetailView(

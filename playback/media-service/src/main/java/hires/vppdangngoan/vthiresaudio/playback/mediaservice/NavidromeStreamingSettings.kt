@@ -41,14 +41,14 @@ object NavidromeStreamingSettings {
     fun aac128Requested(uri: String?): Boolean = resolutions[uri]?.let { !it.cached && it.quality == NavidromeStreamQuality.AAC_128 } == true
 
     @Synchronized
-    fun transportLabel(type: String?, uri: String?, buffering: Boolean): String {
-        if (buffering) return "Đang tải dữ liệu"
+    fun transportLabel(type: String?, uri: String?, buffering: Boolean, vi: Boolean = true): String {
+        if (buffering) return if (vi) "Đang tải dữ liệu" else "Buffering"
         val resolved = resolutions[uri]
         if (uri.orEmpty().startsWith("navidrome://") && resolved != null) return when {
-            resolved.cached -> "Phát từ cache · không dùng dữ liệu nhạc mạng"
-            resolved.quality == NavidromeStreamQuality.AAC_128 -> "Trực tuyến · yêu cầu AAC 128 kbps"
-            else -> "Trực tuyến · chất lượng gốc"
+            resolved.cached -> if (vi) "Phát từ cache · không dùng dữ liệu nhạc mạng" else "From cache · no streaming data used"
+            resolved.quality == NavidromeStreamQuality.AAC_128 -> if (vi) "Trực tuyến · yêu cầu AAC 128 kbps" else "Streaming · AAC 128 kbps requested"
+            else -> if (vi) "Trực tuyến · chất lượng gốc" else "Streaming · original quality"
         }
-        return PlaybackPresentation.transportLabel(type, uri, buffering)
+        return PlaybackPresentation.transportLabel(type, uri, buffering, vi)
     }
 }

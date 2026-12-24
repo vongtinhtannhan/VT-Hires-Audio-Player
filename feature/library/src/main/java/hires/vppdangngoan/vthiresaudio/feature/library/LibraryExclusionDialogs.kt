@@ -44,7 +44,7 @@ internal fun LibraryRemovalDialog(request: LibraryRemovalRequest, vi: Boolean, o
                 failed = false
                 scope.launch {
                     try {
-                        val uris = if (request.folder) dao.excludeFolders(request.tracks) else dao.excludeTrack(request.tracks.first())
+                        val uris = if (request.folder) dao.excludeFolders(request.tracks) else dao.excludeTracksById(request.tracks.map { it.id })
                         // The player accepts calls from the main thread only.
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onExcluded(uris); onDismiss() }
                     } catch (cancelled: CancellationException) { throw cancelled }

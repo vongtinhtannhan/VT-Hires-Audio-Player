@@ -1,5 +1,6 @@
 package hires.vppdangngoan.vthiresaudio.feature.player
 
+import hires.vppdangngoan.vthiresaudio.core.common.AppLanguage
 import hires.vppdangngoan.vthiresaudio.core.database.launchLibraryMutation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -99,12 +100,12 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
                 LyricsProviders.chain(context).find(LyricsRequest(currentUri, snapshot.currentTitle.orEmpty(), snapshot.currentArtist, progress.durationMs.takeIf { it > 0 }?.div(1000L)?.toInt()))
             }
             val result = lookup?.result
-            if (result == null) onlineStatus = "No lyrics found"
+            if (result == null) onlineStatus = AppLanguage.text(context, "Không tìm thấy lời", "No lyrics found")
             else {
                 val synced = !result.syncedLyrics.isNullOrBlank()
                 source = result.syncedLyrics ?: result.plainLyrics.orEmpty()
                 onlineFormat = if (synced) "synced LRC" else "plain text"
-                onlineStatus = "Lyrics found ($onlineFormat, ${lookup?.providerId}) — review before saving"
+                onlineStatus = AppLanguage.text(context, "Đã tìm thấy lời ($onlineFormat, ${lookup?.providerId}). Xem lại trước khi lưu", "Lyrics found ($onlineFormat, ${lookup?.providerId}) — review before saving")
             }
         }
     }
@@ -117,7 +118,7 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
             return
         }
         scope.launch {
-            translateStatus = "Downloading offline model and translating..."
+            translateStatus = AppLanguage.text(context, "Đang tải mô hình ngoại tuyến và dịch...", "Downloading offline model and translating...")
             val result = OfflineLyricsTranslator().translateLrc(requestedSource, sourceLanguage, requestedLanguage)
             result.onSuccess {
                 translation = it
@@ -136,9 +137,9 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
                         }
                     } }
                 }
-                translateStatus = "Translated and saved automatically for offline use."
+                translateStatus = AppLanguage.text(context, "Đã dịch và lưu để dùng ngoại tuyến.", "Translated and saved for offline use.")
             }
-                .onFailure { translateStatus = "Translation failed: ${it.message ?: "unknown error"}" }
+                .onFailure { translateStatus = AppLanguage.text(context, "Không dịch được: ${it.message ?: "lỗi không xác định"}", "Translation failed: ${it.message ?: "unknown error"}") }
         }
     }
     fun saveOriginal() {
@@ -177,26 +178,26 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Column {
-                Text("LYRICS", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = scheme.primary)
-                Text(snapshot.currentTitle ?: "No track playing", style = MaterialTheme.typography.headlineLarge, color = scheme.onBackground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(tr("LỜI BÀI HÁT", "LYRICS"), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = scheme.primary)
+                Text(snapshot.currentTitle ?: tr("Chưa phát bài nào", "No track playing"), style = MaterialTheme.typography.headlineLarge, color = scheme.onBackground, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 snapshot.currentArtist?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant) }
             }
         }
         item {
             LyricsCard("Source") {
-                Button(onClick = ::findOnline, enabled = !snapshot.currentTitle.isNullOrBlank(), shape = CircleShape, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Find online lyrics") }
+                Button(onClick = ::findOnline, enabled = !snapshot.currentTitle.isNullOrBlank(), shape = CircleShape, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(tr("Tìm lời trên mạng", "Find online lyrics")) }
                 if (onlineStatus.isNotBlank()) StatusText(onlineStatus)
-                OutlinedTextField(source, { source = it }, label = { Text("Paste LRC lyrics") }, shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 220.dp))
+                OutlinedTextField(source, { source = it }, label = { Text(tr("Dán lời LRC", "Paste LRC lyrics")) }, shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 220.dp))
             }
         }
         item {
             LyricsCard("Translation") {
-                OutlinedTextField(language, { language = it; lyricsPrefs.edit().putString("language", it).apply() }, label = { Text("Translation language") }, singleLine = true, shape = fieldShape, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(translation, { translation = it }, label = { Text("Translation") }, shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 200.dp))
-                FilledTonalButton(onClick = ::translateNow, enabled = source.isNotBlank() && language.isNotBlank(), shape = CircleShape, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Translate with ML Kit (offline)") }
+                OutlinedTextField(language, { language = it; lyricsPrefs.edit().putString("language", it).apply() }, label = { Text(tr("Ngôn ngữ dịch", "Translation language")) }, singleLine = true, shape = fieldShape, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(translation, { translation = it }, label = { Text(tr("Bản dịch", "Translation")) }, shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 200.dp))
+                FilledTonalButton(onClick = ::translateNow, enabled = source.isNotBlank() && language.isNotBlank(), shape = CircleShape, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(tr("Dịch bằng ML Kit (ngoại tuyến)", "Translate with ML Kit (offline)")) }
                 if (translateStatus.isNotBlank()) StatusText(translateStatus)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Show translation", style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, modifier = Modifier.weight(1f))
+                    Text(tr("Hiện bản dịch", "Show translation"), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, modifier = Modifier.weight(1f))
                     Switch(checked = showTranslation, onCheckedChange = { showTranslation = it; lyricsPrefs.edit().putBoolean("show_translation", it).apply() })
                 }
             }
@@ -206,16 +207,16 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
                 OutlinedTextField(offset.toString(), {
                     offset = it.toLongOrNull() ?: 0L
                     currentUri?.let { uri -> offsetPrefs.edit().putLong(uri, offset).apply() }
-                }, label = { Text("Offset (ms)") }, singleLine = true, shape = fieldShape, modifier = Modifier.fillMaxWidth())
+                }, label = { Text(tr("Độ lệch (ms)", "Offset (ms)")) }, singleLine = true, shape = fieldShape, modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = ::saveOriginal, enabled = currentUri != null, shape = CircleShape, modifier = Modifier.weight(1f)) { Text("Save original", maxLines = 1) }
-                    FilledTonalButton(onClick = ::saveTranslation, enabled = currentUri != null, shape = CircleShape, modifier = Modifier.weight(1f)) { Text("Save translation", maxLines = 1) }
+                    Button(onClick = ::saveOriginal, enabled = currentUri != null, shape = CircleShape, modifier = Modifier.weight(1f)) { Text(tr("Lưu lời gốc", "Save original"), maxLines = 1) }
+                    FilledTonalButton(onClick = ::saveTranslation, enabled = currentUri != null, shape = CircleShape, modifier = Modifier.weight(1f)) { Text(tr("Lưu bản dịch", "Save translation"), maxLines = 1) }
                 }
-                OutlinedButton(onClick = ::deleteLyrics, shape = CircleShape, colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error), border = BorderStroke(1.dp, scheme.error.copy(alpha = .5f)), modifier = Modifier.fillMaxWidth()) { Text("Delete lyrics") }
+                OutlinedButton(onClick = ::deleteLyrics, shape = CircleShape, colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error), border = BorderStroke(1.dp, scheme.error.copy(alpha = .5f)), modifier = Modifier.fillMaxWidth()) { Text(tr("Xóa lời", "Delete lyrics")) }
             }
         }
         if (lines.isNotEmpty()) item {
-            Text("PREVIEW", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = scheme.primary, modifier = Modifier.padding(top = 4.dp))
+            Text(tr("XEM TRƯỚC", "PREVIEW"), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = scheme.primary, modifier = Modifier.padding(top = 4.dp))
         }
         items(lines) { line ->
             val active = line == current

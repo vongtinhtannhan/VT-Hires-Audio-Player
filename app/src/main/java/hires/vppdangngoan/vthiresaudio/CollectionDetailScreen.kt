@@ -1,268 +1,288 @@
 package hires.vppdangngoan.vthiresaudio
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.offset
-import hires.vppdangngoan.vthiresaudio.ui.theme.neumorphism
 
-
-import android.os.Bundle
-
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
-import androidx.hilt.navigation.compose.hiltViewModel
-import hires.vppdangngoan.vthiresaudio.MainViewModel
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.graphics.asImageBitmap
-import hires.vppdangngoan.vthiresaudio.core.common.BoundedArtworkDecoder
-import androidx.compose.ui.tooling.preview.Preview
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.navDeepLink
-import androidx.navigation.navArgument
-import androidx.navigation.NavType
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
-import hires.vppdangngoan.vthiresaudio.playback.mediaservice.UsbAudioPolicy
-import hires.vppdangngoan.vthiresaudio.feature.library.playbackUri
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import hires.vppdangngoan.vthiresaudio.core.common.BoundedArtworkDecoder
+import hires.vppdangngoan.vthiresaudio.core.database.ArtworkModels
+import hires.vppdangngoan.vthiresaudio.core.database.LibraryFolderRef
+import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
+import hires.vppdangngoan.vthiresaudio.core.database.RecentAlbum
+import hires.vppdangngoan.vthiresaudio.core.model.Track
+import hires.vppdangngoan.vthiresaudio.feature.library.SelectionBar
+import hires.vppdangngoan.vthiresaudio.feature.library.SongActions
+import hires.vppdangngoan.vthiresaudio.feature.library.SongMenuButton
 import hires.vppdangngoan.vthiresaudio.feature.library.buildPlaybackQueue
+import hires.vppdangngoan.vthiresaudio.feature.library.discStarts
+import hires.vppdangngoan.vthiresaudio.feature.library.rememberSongActions
+import hires.vppdangngoan.vthiresaudio.feature.library.toggled
+import hires.vppdangngoan.vthiresaudio.feature.library.totalDuration
+import hires.vppdangngoan.vthiresaudio.playback.mediaservice.PlaybackController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.NavHostController
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
-import android.content.res.Configuration
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.workDataOf
-import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
-import hires.vppdangngoan.vthiresaudio.core.database.MusicSourceEntity
-import hires.vppdangngoan.vthiresaudio.source.local.LocalScanScheduler
-import hires.vppdangngoan.vthiresaudio.source.local.LocalScanWorker
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import android.content.Intent
-import android.net.Uri
-import android.Manifest
-import android.os.Build
-import android.content.pm.PackageManager
-import android.provider.DocumentsContract
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
-import hires.vppdangngoan.vthiresaudio.ui.theme.VTHiresAudioPlayerTheme
-import hires.vppdangngoan.vthiresaudio.ui.theme.neumorphism
-import hires.vppdangngoan.vthiresaudio.feature.home.HomeScreen
-import hires.vppdangngoan.vthiresaudio.feature.library.LibraryScreen
-import hires.vppdangngoan.vthiresaudio.feature.library.HistoryScreen
-import hires.vppdangngoan.vthiresaudio.feature.library.FavoritesScreen
-import hires.vppdangngoan.vthiresaudio.feature.library.StatisticsScreen
-import hires.vppdangngoan.vthiresaudio.feature.player.NowPlayingScreen
-import hires.vppdangngoan.vthiresaudio.feature.player.MiniPlayer
-import hires.vppdangngoan.vthiresaudio.feature.player.QueueScreen
-import hires.vppdangngoan.vthiresaudio.feature.player.LyricsScreen
-import hires.vppdangngoan.vthiresaudio.feature.settings.AudioOutputScreen
-import hires.vppdangngoan.vthiresaudio.feature.settings.NavidromeSettingsScreen
-import hires.vppdangngoan.vthiresaudio.feature.settings.NavidromeSyncWorker
-import hires.vppdangngoan.vthiresaudio.feature.settings.OfflineCacheScreen
-import hires.vppdangngoan.vthiresaudio.feature.settings.RemoteSourcesScreen
-import hires.vppdangngoan.vthiresaudio.feature.settings.RemoteSourceScanWorker
-import hires.vppdangngoan.vthiresaudio.feature.settings.SmartCacheWorker
-import hires.vppdangngoan.vthiresaudio.feature.settings.TaskControl
 
-import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
-
-
+/** The songs of one album, artist, genre, year or folder. */
 @Composable
 fun CollectionDetailScreen(
     kind: String,
     value: String,
     controller: PlaybackController,
     vietnamese: Boolean = false,
-    viewModel: MainViewModel = hiltViewModel()
+    onOpenAlbum: (Long) -> Unit = {},
+    viewModel: MainViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
-
-    androidx.compose.runtime.LaunchedEffect(kind, value) {
-        viewModel.setCollectionQuery(kind, value)
+    LaunchedEffect(kind, value) { viewModel.setCollectionQuery(kind, value) }
+    val tracks by viewModel.collectionTracks.collectAsStateWithLifecycle()
+    val folderName = if (kind == "folder") LibraryFolderRef.parse(value)?.path?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { "/" } else null
+    val title by produceState(folderName ?: if (kind == "album_id") "" else value, kind, value) {
+        if (kind == "album_id") this.value = value.toLongOrNull()?.let { MusicDatabaseProvider.get(context).trackDao().findAlbumById(it)?.title }.orEmpty()
     }
-
-    val resolved by viewModel.collectionTracks.collectAsStateWithLifecycle()
-    val displayTitle by produceState(if (kind == "folder") hires.vppdangngoan.vthiresaudio.core.database.LibraryFolderRef.parse(value)?.path?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { "/" } ?: value else value, kind, value) {
-        if (kind == "album_id") this.value = withContext(Dispatchers.IO) {
-            value.toLongOrNull()?.let { hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider.get(context).trackDao().findAlbumById(it)?.title }.orEmpty()
-        }
+    val artworkId = tracks.firstOrNull { it.artworkId != null }?.artworkId
+    val artwork by produceState<Bitmap?>(null, artworkId) {
+        val bytes = viewModel.loadArtworkBytes(artworkId)
+        this.value = withContext(Dispatchers.Default) { BoundedArtworkDecoder.decode(bytes, 1024) }
     }
-
-
-    val collectionArtworkBytes by produceState(initialValue = null as ByteArray?, key1 = resolved.firstOrNull()?.artworkId) {
-        this.value = viewModel.loadArtworkBytes(resolved.firstOrNull()?.artworkId)
+    val isAlbum = kind == "album" || kind == "album_id"
+    val discs = remember(tracks) { if (isAlbum) discStarts(tracks) else emptyMap() }
+    val albumIds = remember(tracks) { if (kind == "artist") tracks.mapNotNull { it.albumId }.distinct() else emptyList() }
+    val albums by produceState(emptyList<RecentAlbum>(), albumIds) {
+        val dao = MusicDatabaseProvider.get(context).libraryDao()
+        this.value = albumIds.chunked(500).flatMap { dao.recentAlbumsById(it) }.sortedBy { it.title.lowercase() }
     }
+    val ids = remember(tracks) { tracks.map { it.id } }
 
-    val collectionArtwork = produceState<android.graphics.Bitmap?>(initialValue = null, key1 = collectionArtworkBytes) {
-        this.value = withContext(Dispatchers.Default) { BoundedArtworkDecoder.decode(collectionArtworkBytes, 1024) }
-    }.value
-    fun playAt(index: Int) {
-        val requestedTracks = resolved
-        if (requestedTracks.isEmpty()) return
+    var chosen by remember(kind, value) { mutableStateOf(emptyList<Long>()) }
+    val selection = remember(chosen, ids) { ids.toHashSet().let { visible -> chosen.filter { it in visible } } }
+    val actions = rememberSongActions(controller, vietnamese) { chosen = emptyList() }
+    BackHandler(selection.isNotEmpty()) { chosen = emptyList() }
+
+    fun play(songs: List<Track>, index: Int) {
+        if (songs.isEmpty()) return
         controller.playPreparedQueue {
-            withContext(Dispatchers.Default) {
-                val queue = buildPlaybackQueue(context, requestedTracks, index.coerceIn(requestedTracks.indices))
-                queue.items to queue.startIndex
-            }
+            withContext(Dispatchers.Default) { buildPlaybackQueue(context, songs, index).let { it.items to it.startIndex } }
         }
     }
-    if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-        Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Card(
-                Modifier.weight(.28f).fillMaxHeight(),
-                shape = RoundedCornerShape(28.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f)),
-            ) {
-                Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = .22f), Color.Transparent))).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center, horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                    Box(Modifier.size(130.dp).shadow(16.dp, RoundedCornerShape(20.dp), spotColor = Color.Black.copy(alpha = .5f)).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .18f)), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        if (collectionArtwork != null) androidx.compose.foundation.Image(collectionArtwork.asImageBitmap(), "Album artwork", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        else Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(60.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
-                    Text(displayTitle, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Text(resolved.size.toString() + if (vietnamese) " bài hát" else " tracks", Modifier.padding(top = 4.dp, bottom = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button({ playAt(0) }, enabled = resolved.isNotEmpty(), modifier = Modifier.fillMaxWidth().height(48.dp), shape = androidx.compose.foundation.shape.CircleShape, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) { Icon(Icons.Outlined.PlayArrow, null); Text(if (vietnamese) "Phát tất cả" else "Play all", Modifier.padding(start = 8.dp)) }
-                }
-            }
-            LazyColumn(Modifier.weight(.72f).fillMaxHeight(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp)) {
-                itemsIndexed(resolved, key = { _, t -> t.id }) { index, track ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { playAt(index) }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text((index + 1).toString().padStart(2, "0"[0]), Modifier.width(32.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(track.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            val codecText = listOfNotNull(track.artistName ?: track.albumArtist, track.codec, track.bitDepth?.let { it.toString() + "bit" }, track.sampleRate?.let { (it/1000f).toString() + "kHz" }).joinToString(" • ")
-                            Text(codecText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        }
-                        Text(track.durationMs?.let { "%d:%02d".format(it / 60_000, it / 1_000 % 60) } ?: "--:--", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        return
+    // The queue itself is in the wanted order; a shuffle mode left on would change it again.
+    val playAll = { controller.setShuffleEnabled(false); play(tracks, 0) }
+    val shuffle = { controller.setShuffleEnabled(false); play(tracks.shuffled(), 0) }
+    // Favourites made by this button, so a second tap takes back only those.
+    var liked by remember(kind, value) { mutableStateOf(emptyList<Long>()) }
+    val allFavorite = tracks.isNotEmpty() && tracks.all { it.isFavorite }
+    val favorite = {
+        if (allFavorite) { actions.setFavorite(liked.ifEmpty { ids }, false); liked = emptyList() }
+        else { liked = tracks.filterNot { it.isFavorite }.map { it.id }; actions.setFavorite(liked, true) }
     }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.26f), Color.Transparent)))) {
-            Row(Modifier.fillMaxWidth().padding(top = 32.dp, start = 20.dp, end = 20.dp, bottom = 24.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                if (((kind == "album" || kind == "album_id") || kind == "artist" || kind == "artist_unknown" || kind == "folder") && resolved.isNotEmpty()) {
-                    if (collectionArtwork != null) {
-                        androidx.compose.foundation.Image(collectionArtwork.asImageBitmap(), null, Modifier.size(136.dp).shadow(18.dp, RoundedCornerShape(20.dp), spotColor = Color.Black.copy(alpha = .55f)).clip(RoundedCornerShape(20.dp)), contentScale = ContentScale.Crop)
-                    } else {
-                        Box(Modifier.size(136.dp).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.tertiaryContainer))), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                            Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(60.dp), tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    Spacer(Modifier.width(20.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    val kindLabel = when (kind) {
-                        "album", "album_id" -> "ALBUM"
-                        "artist", "artist_unknown" -> if (vietnamese) "NGHỆ SĨ" else "ARTIST"
-                        "genre", "genre_unknown" -> if (vietnamese) "THỂ LOẠI" else "GENRE"
-                        "folder" -> if (vietnamese) "THƯ MỤC" else "FOLDER"
-                        "year", "year_unknown" -> if (vietnamese) "NĂM" else "YEAR"
-                        else -> kind.uppercase()
-                    }
-                    Text(kindLabel, style = MaterialTheme.typography.labelMedium.copy(letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp)), color = MaterialTheme.colorScheme.primary)
-                    Text(displayTitle, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Text(resolved.size.toString() + if (vietnamese) " bài hát" else " tracks", Modifier.padding(top = 4.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    Button(onClick = { playAt(0) }, enabled = resolved.isNotEmpty(), modifier = Modifier.fillMaxWidth().height(48.dp), shape = androidx.compose.foundation.shape.CircleShape, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) { Icon(Icons.Outlined.PlayArrow, null); Text(if (vietnamese) "Phát tất cả" else "Play all", Modifier.padding(start = 8.dp)) }
-                }
-            }
-        }
+    val summary = if (tracks.isEmpty()) "" else listOfNotNull(if (vietnamese) "${tracks.size} bài hát" else if (tracks.size == 1) "1 song" else "${tracks.size} songs", totalDuration(tracks, vietnamese)).joinToString(" · ")
 
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp)) {
-            itemsIndexed(resolved, key = { _, t -> t.id }) { index, track ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).clickable { playAt(index) }.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text((index + 1).toString().padStart(2, "0"[0]), Modifier.width(36.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                        Text(track.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        val codecText = listOfNotNull(track.artistName ?: track.albumArtist, track.codec, track.bitDepth?.let { it.toString() + "bit" }, track.sampleRate?.let { (it/1000f).toString() + "kHz" }).joinToString(" • ")
-                        Text(codecText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    }
-                    Text(track.durationMs?.let { "%d:%02d".format(it / 60_000, it / 1_000 % 60) } ?: "--:--", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val buttons: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val padding = PaddingValues(horizontal = 10.dp)
+            Button({ playAll() }, Modifier.weight(1f).height(46.dp), enabled = tracks.isNotEmpty(), shape = CircleShape, contentPadding = padding) {
+                Icon(Icons.Outlined.PlayArrow, null, Modifier.size(20.dp)); Text(if (vietnamese) "Phát tất cả" else "Play all", Modifier.padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            FilledTonalButton({ shuffle() }, Modifier.weight(1f).height(46.dp), enabled = tracks.isNotEmpty(), shape = CircleShape, contentPadding = padding) {
+                Icon(Icons.Outlined.Shuffle, null, Modifier.size(20.dp)); Text(if (vietnamese) "Trộn bài" else "Shuffle", Modifier.padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row {
+            val tint = MaterialTheme.colorScheme.onSurfaceVariant
+            IconButton({ actions.addToQueue(ids) }, enabled = tracks.isNotEmpty()) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, if (vietnamese) "Thêm tất cả vào hàng đợi" else "Add all to queue", tint = tint) }
+            IconButton({ actions.addToPlaylist(ids) }, enabled = tracks.isNotEmpty()) { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, if (vietnamese) "Thêm tất cả vào playlist" else "Add all to a playlist", tint = tint) }
+            IconButton({ favorite() }, enabled = tracks.isNotEmpty()) {
+                Icon(if (allFavorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, if (allFavorite) (if (vietnamese) "Bỏ yêu thích tất cả" else "Remove all from favorites") else (if (vietnamese) "Yêu thích tất cả" else "Add all to favorites"), tint = if (allFavorite) Color(0xFFFF6B9A) else tint)
+            }
+        }
+    }
+    val songs: @Composable (Modifier, (@Composable () -> Unit)?) -> Unit = { modifier, header ->
+        LazyColumn(modifier, contentPadding = PaddingValues(bottom = 20.dp)) {
+            if (header != null) item(key = "header", contentType = "header") { header() }
+            if (albums.isNotEmpty()) item(key = "albums", contentType = "albums") { ArtistAlbums(albums, vietnamese, onOpenAlbum) }
+            itemsIndexed(tracks, key = { _, track -> track.id }, contentType = { _, _ -> "song" }) { index, track ->
+                Column {
+                    discs[index]?.let { disc -> SectionLabel(if (vietnamese) "ĐĨA $disc" else "DISC $disc") }
+                    val number = if (isAlbum) track.trackNumber ?: (index + 1) else index + 1
+                    CollectionSongRow(track, number, selection.isNotEmpty(), track.id in selection, actions, vietnamese,
+                        onClick = { if (selection.isEmpty()) play(tracks, index) else chosen = selection.toggled(track.id) }, onLongClick = { chosen = selection.toggled(track.id) })
                 }
             }
         }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (selection.isNotEmpty()) SelectionBar(selection, actions, canDownload = tracks.any { it.uri.startsWith("navidrome://") }, vi = vietnamese, onSelectAll = { chosen = ids }, onClear = { chosen = emptyList() })
+        if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            Row(Modifier.weight(1f).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Card(Modifier.weight(.34f).fillMaxHeight(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = .22f), Color.Transparent))).verticalScroll(rememberScrollState()).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+                        // A phone on its side has no room for a large cover above the buttons.
+                        if (LocalConfiguration.current.screenHeightDp < 480) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            CollectionCover(artwork, 60.dp)
+                            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else {
+                            CollectionCover(artwork, 160.dp)
+                            Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                        }
+                        buttons()
+                    }
+                }
+                songs(Modifier.weight(.66f).fillMaxHeight(), null)
+            }
+        } else songs(Modifier.weight(1f)) {
+            // Scrolls away with the songs, so a long list gets the whole screen.
+            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.26f), Color.Transparent))).padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CollectionCover(artwork, 120.dp)
+                    Spacer(Modifier.width(18.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(kindLabel(kind, vietnamese), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = MaterialTheme.colorScheme.primary)
+                        Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(summary, Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                buttons()
+            }
+        }
+    }
+}
+
+private fun kindLabel(kind: String, vi: Boolean) = when (kind.removeSuffix("_unknown").removeSuffix("_id")) {
+    "album" -> "ALBUM"
+    "artist" -> if (vi) "NGHỆ SĨ" else "ARTIST"
+    "genre" -> if (vi) "THỂ LOẠI" else "GENRE"
+    "folder" -> if (vi) "THƯ MỤC" else "FOLDER"
+    "year" -> if (vi) "NĂM" else "YEAR"
+    else -> kind.uppercase()
+}
+
+@Composable
+private fun SectionLabel(text: String) = Text(text, Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.5.sp), color = MaterialTheme.colorScheme.primary)
+
+@Composable
+private fun CollectionCover(artwork: Bitmap?, size: Dp) {
+    val shape = RoundedCornerShape(20.dp)
+    val scheme = MaterialTheme.colorScheme
+    Box(Modifier.size(size).shadow(16.dp, shape, spotColor = Color.Black.copy(alpha = .5f)).clip(shape).background(Brush.linearGradient(listOf(scheme.primaryContainer, scheme.tertiaryContainer))), contentAlignment = Alignment.Center) {
+        if (artwork != null) Image(remember(artwork) { artwork.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(size * .45f), tint = scheme.primary)
+    }
+}
+
+@Composable
+private fun ArtistAlbums(albums: List<RecentAlbum>, vi: Boolean, onOpen: (Long) -> Unit) {
+    val dao = MusicDatabaseProvider.get(LocalContext.current).artworkDao()
+    Column {
+        SectionLabel(if (vi) "ALBUM · ${albums.size}" else "ALBUMS · ${albums.size}")
+        LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(albums, key = { it.id }) { album ->
+                val shape = RoundedCornerShape(16.dp)
+                Column(Modifier.width(116.dp).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).clickable { onOpen(album.id) }) {
+                    val cover by produceState(ArtworkModels.cached(album.artworkId), album.artworkId) { value = ArtworkModels.load(dao, album.artworkId) }
+                    Box(Modifier.size(116.dp).clip(shape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                        if (cover != null) AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        else Icon(Icons.Outlined.LibraryMusic, null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(album.title, Modifier.padding(top = 6.dp, bottom = 2.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        SectionLabel(if (vi) "BÀI HÁT" else "SONGS")
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CollectionSongRow(track: Track, number: Int, selecting: Boolean, isSelected: Boolean, actions: SongActions, vi: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (isSelected) scheme.primary.copy(alpha = .18f) else Color.Transparent)
+            .combinedClickable(onLongClickLabel = if (vi) "Chọn bài hát" else "Select song", onLongClick = onLongClick, onClick = onClick)
+            .semantics { if (selecting) selected = isSelected }
+            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(number.toString(), Modifier.width(32.dp), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(track.title, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val details = listOfNotNull(track.artistName ?: track.albumArtist, track.codec?.uppercase(), track.bitDepth?.let { "$it bit" }, track.sampleRate?.let { "${(it / 1000f).toString().removeSuffix(".0")} kHz" })
+            Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(track.durationMs?.let { "%d:%02d".format(it / 60_000, it / 1_000 % 60) } ?: "--:--", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        if (selecting) Spacer(Modifier.size(width = 14.dp, height = 48.dp)) else SongMenuButton(track.id, track.title, track.uri, track.isFavorite, actions, vi)
     }
 }

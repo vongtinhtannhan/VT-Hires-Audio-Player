@@ -132,6 +132,7 @@ import hires.vppdangngoan.vthiresaudio.feature.library.LibraryScreen
 import hires.vppdangngoan.vthiresaudio.feature.library.HistoryScreen
 import hires.vppdangngoan.vthiresaudio.feature.library.FavoritesScreen
 import hires.vppdangngoan.vthiresaudio.feature.library.StatisticsScreen
+import hires.vppdangngoan.vthiresaudio.core.common.ThemeMode
 import hires.vppdangngoan.vthiresaudio.feature.player.NowPlayingScreen
 import hires.vppdangngoan.vthiresaudio.feature.player.BottomPlaybackProgress
 import hires.vppdangngoan.vthiresaudio.feature.player.MiniPlayer
@@ -185,11 +186,19 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val prefs = getSharedPreferences("app_preferences", MODE_PRIVATE)
-            var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
+            var themeMode by remember { mutableStateOf(ThemeMode.read(prefs)) }
+            var pureBlack by remember { mutableStateOf(prefs.getBoolean(ThemeMode.KEY_PURE_BLACK, false)) }
+            val darkTheme = themeMode.isDark(androidx.compose.foundation.isSystemInDarkTheme())
+            androidx.compose.runtime.LaunchedEffect(darkTheme) {
+                // Status and navigation bar icons follow the app's theme, which may differ from the phone's.
+                val bars = androidx.activity.SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { darkTheme }
+                enableEdgeToEdge(bars, bars)
+            }
             var vietnamese by remember { mutableStateOf(prefs.getBoolean("vietnamese", true)) }
             var visualMode by remember { mutableStateOf(prefs.getBoolean("visual_mode", false)) }
             var dynamicColor by remember { mutableStateOf(prefs.getBoolean("dynamic_color", false)) }
-            VTHiresAudioPlayerTheme(darkTheme = darkTheme, visualMode = visualMode, dynamicColor = dynamicColor) {
+            androidx.compose.runtime.CompositionLocalProvider(hires.vppdangngoan.vthiresaudio.feature.player.LocalVietnamese provides vietnamese) {
+            VTHiresAudioPlayerTheme(darkTheme = darkTheme, visualMode = visualMode, dynamicColor = dynamicColor, pureBlack = pureBlack) {
                 val context = LocalContext.current
                 val controller = playbackController
                 val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -237,7 +246,7 @@ class MainActivity : ComponentActivity() {
 
                 // Ambient glow: a soft wash of the artwork colour (visual mode) or the
                 // brand accent behind every screen, fading out by mid-height.
-                val glowColor = if (visualMode) dominantColor.copy(alpha = if (darkTheme) .42f else .30f) else MaterialTheme.colorScheme.primary.copy(alpha = if (darkTheme) .16f else .10f)
+                val glowColor = if (visualMode) dominantColor.copy(alpha = if (darkTheme) .42f else .30f) else if (darkTheme && pureBlack) Color.Transparent else MaterialTheme.colorScheme.primary.copy(alpha = if (darkTheme) .16f else .10f)
                 androidx.compose.foundation.layout.Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -258,12 +267,12 @@ class MainActivity : ComponentActivity() {
                             navController.handleDeepLink(Intent(target).apply { flags = flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv() })
                         }
                     }
-                    val destinations = if (vietnamese) listOf(NavDestination("home", "Trang chủ", Icons.Outlined.Home), NavDestination("library", "Thư viện", Icons.Outlined.LibraryMusic), NavDestination("now-playing", "Đang phát", Icons.Outlined.GraphicEq), NavDestination("statistics", "Thống kê", Icons.Outlined.BarChart), NavDestination("settings", "Cài đặt", Icons.Outlined.Settings)) else listOf(NavDestination("home", "Home", Icons.Outlined.Home), NavDestination("library", "Library", Icons.Outlined.LibraryMusic), NavDestination("now-playing", "Now Playing", Icons.Outlined.GraphicEq), NavDestination("statistics", "Statistics", Icons.Outlined.BarChart), NavDestination("settings", "Settings", Icons.Outlined.Settings))
+                    val destinations = if (vietnamese) listOf(NavDestination("home", "Trang chủ", Icons.Outlined.Home), NavDestination("library", "Thư viện", Icons.Outlined.LibraryMusic), NavDestination("now-playing", "Đang phát", Icons.Outlined.GraphicEq), NavDestination("statistics", "Thống kê", Icons.Outlined.BarChart), NavDestination("settings", "Cài đặt", Icons.Outlined.Settings)) else listOf(NavDestination("home", "Home", Icons.Outlined.Home), NavDestination("library", "Library", Icons.Outlined.LibraryMusic), NavDestination("now-playing", "Playing", Icons.Outlined.GraphicEq), NavDestination("statistics", "Statistics", Icons.Outlined.BarChart), NavDestination("settings", "Settings", Icons.Outlined.Settings))
                     val currentRoute = route?.destination?.route
                     val isMainRoute = currentRoute in setOf("home", "library", "now-playing", "statistics", "settings")
                     BackHandler(enabled = !isMainRoute && currentRoute != null) { navController.popBackStack() }
                     val selectedMainRoute = when (currentRoute) {
-                        "history", "favorites" -> "library"
+                        "history", "favorites", "collection/{kind}/{value}", "playlist/{type}/{id}" -> "library"
                         "queue", "lyrics" -> "now-playing"
                         in SettingsRoutes.all -> SettingsRoutes.ROOT
                         else -> currentRoute
@@ -286,28 +295,7 @@ class MainActivity : ComponentActivity() {
                             tonalElevation = 0.dp,
                         ) { destinations.forEach { destination ->
                             NavigationBarItem(selectedMainRoute == destination.path, {
-                                // A bottom-navigation selection must always leave the full-screen
-                                // Now Playing destination. Otherwise Navigation Compose can restore
-                                // its saved state when switching back to another main destination.
-                                if (currentRoute == "now-playing" && destination.path != "now-playing") {
-                                    navController.popBackStack()
-                                }
-                                // Leaving a full-screen player/secondary page collapses it back to the main shell.
-                                if (!isMainRoute) navController.popBackStack("home", inclusive = false)
-                                if (destination.path == "home") {
-                                    // Home must close Now Playing instead of restoring its saved full-screen state.
-                                    navController.navigate("home") {
-                                        launchSingleTop = true
-                                        restoreState = false
-                                        popUpTo("home") { inclusive = false; saveState = false }
-                                    }
-                                } else {
-                                    navController.navigate(destination.path) {
-                                        launchSingleTop = true
-                                        restoreState = false
-                                        popUpTo(navController.graph.startDestinationId) { saveState = false }
-                                    }
-                                }
+                                navController.openTab(destination.path)
                             }, icon = {
                                 if (isLandscape && currentRoute == "now-playing") {
                                     Row(
@@ -325,7 +313,8 @@ class MainActivity : ComponentActivity() {
                     }
                     Column {
                     if (isLandscape) {
-                        BottomPlaybackProgress(controller, visualMode, vietnamese)
+                        // Now Playing has its own, larger seek bar.
+                        if (route?.destination?.route != "now-playing") BottomPlaybackProgress(controller, visualMode, vietnamese)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             if (route?.destination?.route != "now-playing") {
                                 MiniPlayer(Modifier.weight(0.52f), onClick = { navController.navigate("now-playing") { launchSingleTop = true } }, onOpenQueue = { navController.navigate("queue") { launchSingleTop = true } }, playbackController = controller)
@@ -335,7 +324,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         Column {
                             if (route?.destination?.route != "now-playing") MiniPlayer(onClick = { navController.navigate("now-playing") { launchSingleTop = true } }, onOpenQueue = { navController.navigate("queue") { launchSingleTop = true } }, playbackController = controller)
-                            BottomPlaybackProgress(controller, visualMode, vietnamese)
+                            if (route?.destination?.route != "now-playing") BottomPlaybackProgress(controller, visualMode, vietnamese)
                             navigationBar()
                         }
                     }
@@ -366,12 +355,13 @@ class MainActivity : ComponentActivity() {
                         val serversLabel = { if (vietnamese) "Máy chủ mạng" else "Network servers" }
                         // Pop back to the parent; if the page was opened directly (deep link), fall back to the settings root.
                         val settingsBack: () -> Unit = { if (!navController.popBackStack()) navController.navigate(SettingsRoutes.ROOT) }
-                        val setDark: (Boolean) -> Unit = { darkTheme = it; prefs.edit().putBoolean("dark_theme", it).apply() }
+                        val setTheme: (ThemeMode) -> Unit = { themeMode = it; it.write(prefs) }
+                        val setPureBlack: (Boolean) -> Unit = { pureBlack = it; prefs.edit().putBoolean(ThemeMode.KEY_PURE_BLACK, it).apply() }
                         val setVietnamese: (Boolean) -> Unit = { vietnamese = it; prefs.edit().putBoolean("vietnamese", it).apply() }
                         val setVisual: (Boolean) -> Unit = { visualMode = it; prefs.edit().putBoolean("visual_mode", it).apply() }
                         val setDynamic: (Boolean) -> Unit = { dynamicColor = it; prefs.edit().putBoolean("dynamic_color", it).apply() }
-                        composable(SettingsRoutes.ROOT) { SettingsOverviewScreen(vietnamese, darkTheme, navController) }
-                        composable(SettingsRoutes.APPEARANCE, deepLinks = listOf(navDeepLink { uriPattern = "vthires://settings/appearance" })) { SettingsSubpage(settingsLabel(), settingsBack) { AppearanceSettingsScreen(vietnamese, darkTheme, visualMode, setDark, setVietnamese, setVisual, dynamicColor, setDynamic) } }
+                        composable(SettingsRoutes.ROOT) { SettingsOverviewScreen(vietnamese, themeMode, navController) }
+                        composable(SettingsRoutes.APPEARANCE, deepLinks = listOf(navDeepLink { uriPattern = "vthires://settings/appearance" })) { SettingsSubpage(settingsLabel(), settingsBack) { AppearanceSettingsScreen(vietnamese, themeMode, visualMode, setTheme, setVietnamese, setVisual, dynamicColor, setDynamic, pureBlack, setPureBlack) } }
                         composable(SettingsRoutes.PLAYBACK) { SettingsSubpage(settingsLabel(), settingsBack) { PlaybackSettingsScreen(vietnamese) } }
                         composable(SettingsRoutes.AUDIO_OUTPUT) { SettingsSubpage(settingsLabel(), settingsBack) { AudioOutputScreen() } }
                         composable(SettingsRoutes.LIBRARY) { SettingsSubpage(settingsLabel(), settingsBack) { SettingsHubScreen(vietnamese, SettingsHubSection.LIBRARY, onOpenDuplicates = { navController.navigate(SettingsRoutes.DUPLICATES) { launchSingleTop = true } }) } }
@@ -388,11 +378,12 @@ class MainActivity : ComponentActivity() {
                         composable(SettingsRoutes.LEGACY_ADVANCED) { SettingsSubpage(settingsLabel(), settingsBack) { SettingsHubScreen(vietnamese, SettingsHubSection.TASKS) } }
                         composable(SettingsRoutes.LEGACY_REMOTE) { SettingsSubpage(settingsLabel(), settingsBack) { MusicSourcesOverviewScreen(vietnamese, navController) } }
                         composable("collection/{kind}/{value}", deepLinks = listOf(navDeepLink { uriPattern = "vthires://collection/{kind}/{value}" }), arguments = listOf(navArgument("kind") { type = NavType.StringType }, navArgument("value") { type = NavType.StringType })) { entry ->
-                            CollectionDetailScreen(entry.arguments?.getString("kind").orEmpty(), entry.arguments?.getString("value").orEmpty(), controller, vietnamese)
+                            CollectionDetailScreen(entry.arguments?.getString("kind").orEmpty(), entry.arguments?.getString("value").orEmpty(), controller, vietnamese, onOpenAlbum = { navController.navigate("collection/album_id/$it") })
                         }
                     }
                 }
                 }
+            }
             }
         }
     }

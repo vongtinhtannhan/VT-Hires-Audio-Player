@@ -96,6 +96,19 @@ private val LightColorScheme = lightColorScheme(
     scrim = Color.Black,
 )
 
+/** For OLED screens: unlit pixels behind everything, with cards just light enough to be told apart. */
+private fun androidx.compose.material3.ColorScheme.onBlack() = copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceDim = Color.Black,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0A0A0C),
+    surfaceContainer = Color(0xFF111114),
+    surfaceContainerHigh = Color(0xFF1A1A1F),
+    surfaceContainerHighest = Color(0xFF242429),
+    surfaceVariant = Color(0xFF1A1A1F),
+)
+
 // Generous, consistent radii give every card, dialog and sheet the same soft silhouette.
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
@@ -110,6 +123,7 @@ fun VTHiresAudioPlayerTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     visualMode: Boolean = false,
     dynamicColor: Boolean = false,
+    pureBlack: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -119,7 +133,7 @@ fun VTHiresAudioPlayerTheme(
         }
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
-    }
+    }.let { if (darkTheme && pureBlack) it.onBlack() else it }
 
     CompositionLocalProvider(LocalVisualMode provides visualMode) {
         MaterialTheme(

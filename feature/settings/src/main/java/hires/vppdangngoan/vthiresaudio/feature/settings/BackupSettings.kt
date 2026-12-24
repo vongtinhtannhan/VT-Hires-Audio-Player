@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** Explicit allowlist: never export credentials or arbitrary preferences. */
 internal object BackupSettings {
     private val keys = mapOf(
-        "app_preferences" to mapOf("scan_performance" to "string", "dynamic_color" to "boolean", "skip_short_sounds" to "boolean"),
+        "app_preferences" to mapOf("scan_performance" to "string", "dynamic_color" to "boolean", "skip_short_sounds" to "boolean", "theme_mode" to "string", "pure_black" to "boolean", "library_sort" to "string"),
         "player_prefs" to mapOf("equalizer_enabled" to "boolean", "equalizer_preset" to "string", "equalizer_gains" to "string", "silence_skipping_enabled" to "boolean", "replaygain_mode" to "string", "replaygain_untagged_db" to "int", "usb_hifi_enabled" to "boolean", "usb_hifi_strict" to "boolean", "navidrome_aac_128_enabled" to "boolean"),
         "lyrics_preferences" to mapOf("lyrics_provider_order" to "string", "lyrics_provider_disabled" to "string", "fullscreen_font_family" to "string", "fullscreen_font_size" to "int", "fullscreen_font_bold" to "boolean", "floating_font_size" to "int", "floating_background_transparency" to "int", "floating_text_color" to "string"),
         "smart_cache_preferences" to mapOf("enabled" to "boolean", "max_bytes" to "long"),

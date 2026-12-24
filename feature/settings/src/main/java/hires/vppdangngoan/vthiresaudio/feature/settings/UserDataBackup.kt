@@ -74,10 +74,7 @@ object UserDataBackup {
         val summary = LibraryMutationGate.maintain { restoreDatabase(db, backup) }
         // Preferences are only changed after the database transaction commits.
         val settings = backup.settings
-        context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE).edit()
-            .putBoolean("dark_theme", settings.getBoolean("darkTheme"))
-            .putBoolean("vietnamese", settings.getBoolean("vietnamese"))
-            .putBoolean("visual_mode", settings.getBoolean("visualMode")).apply()
+        restoreAppearance(context, settings)
         context.getSharedPreferences("lyrics_preferences", Context.MODE_PRIVATE).edit()
             .putBoolean("show_translation", settings.getBoolean("showTranslation"))
             .putString("language", settings.getString("translationLanguage")).apply()
@@ -89,6 +86,15 @@ object UserDataBackup {
             hires.vppdangngoan.vthiresaudio.source.navidrome.NavidromeCredentialVault.save(context, restoredServer, restoredUser, "").getOrThrow()
         }
         summary
+    }
+
+    /** Clears the newer `theme_mode` first: a backup that has one puts it back, an older one means its light/dark switch. */
+    internal fun restoreAppearance(context: Context, settings: JSONObject) {
+        context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE).edit()
+            .remove(hires.vppdangngoan.vthiresaudio.core.common.ThemeMode.KEY)
+            .putBoolean("dark_theme", settings.getBoolean("darkTheme"))
+            .putBoolean("vietnamese", settings.getBoolean("vietnamese"))
+            .putBoolean("visual_mode", settings.getBoolean("visualMode")).apply()
     }
 
     internal suspend fun restoreDatabase(db: MusicDatabase, backup: BackupDocument): RestoreSummary = db.withTransaction {

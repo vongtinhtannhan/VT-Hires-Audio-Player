@@ -79,7 +79,7 @@ private data class TrackPresentation(
 
 private sealed interface PendingQueueRequest {
     data class Direct(val items: List<MediaItem>, val startIndex: Int) : PendingQueueRequest
-    data class Library(val sourceType: String, val selectedUri: String, val shuffle: Boolean, val quality: String = "all", val query: String = "") : PendingQueueRequest
+    data class Library(val sourceType: String, val selectedUri: String, val shuffle: Boolean, val quality: String = "all", val query: String = "", val sort: String = "title") : PendingQueueRequest
     data object Clear : PendingQueueRequest
     data object Preparing : PendingQueueRequest
 }
@@ -96,6 +96,8 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
     private val _progress = MutableStateFlow(PlaybackProgress())
     val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
+    private val _sleepTimer = MutableStateFlow(SleepTimerState())
+    val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer.asStateFlow()
     private var controller: MediaController? = null
     private var pendingQueue: PendingQueueRequest? = null
     private var pendingPlay = false
@@ -126,6 +128,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     private var lastOutputCheckAt = 0L
     private var clientError: String? = null
     private var fastProgressHolders = 0
+    private val vietnamese get() = hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.isVietnamese(appContext)
 
     /** Screens that animate lyrics hold this; the seek bar alone does not need 10 updates a second. */
     fun acquireFastProgress() { fastProgressHolders++ }
@@ -140,7 +143,8 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         return scope.launch {
             try {
                 if (delayMs > 0) delay(delayMs)
-                controller = connectWithRetry(appContext, token, ::handleDisconnected).also {
+                controller = connectWithRetry(appContext, token, ::handleDisconnected) { extras -> _sleepTimer.value = SleepTimerState.from(extras) }.also {
+                _sleepTimer.value = SleepTimerState.from(it.sessionExtras)
                 it.addListener(object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) {
                         // Metadata changes on every transition; only the timeline can change queue rows.
@@ -170,7 +174,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                 pendingQueue = null
                 when (request) {
                     is PendingQueueRequest.Direct -> applyQueueSafely(it, request.items, request.startIndex)
-                    is PendingQueueRequest.Library -> sendLibraryQueue(it, request.sourceType, request.selectedUri, request.shuffle, pendingPlay, request.quality, request.query)
+                    is PendingQueueRequest.Library -> sendLibraryQueue(it, request.sourceType, request.selectedUri, request.shuffle, pendingPlay, request.quality, request.query, request.sort)
                     PendingQueueRequest.Clear -> it.clearMediaItems()
                     PendingQueueRequest.Preparing -> Unit
                     null -> Unit
@@ -209,6 +213,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     private fun handleDisconnected(lost: MediaController) {
         if (released || lost !== controller) return
         controller = null
+        _sleepTimer.value = SleepTimerState()
         progressJob?.cancel()
         metadataJob?.cancel()
         lastMetadataUri = null
@@ -405,13 +410,18 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
     }
 
     /** Appends an item to the active queue without changing the current track. */
-    fun addToQueue(item: MediaItem) {
+    fun addToQueue(item: MediaItem) = addToQueue(listOf(item))
+
+    /** One queue change for all [items], for the reason given at [playNext]. */
+    fun addToQueue(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        val fresh = items.map { it.withQueueIdentity(fresh = true) }
         controller?.let { player ->
             if (player.mediaItemCount == 0) {
-                player.setMediaItem(item.withQueueIdentity(fresh = true))
+                player.setMediaItems(fresh)
                 player.prepare()
             } else {
-                player.addMediaItem(item.withQueueIdentity(fresh = true))
+                player.addMediaItems(fresh)
             }
         }
     }
@@ -420,16 +430,16 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
         controller?.play()
     }
 
-    fun playLibraryQueue(sourceType: String, selectedUri: String, shuffle: Boolean = false, quality: String = "all", query: String = "") {
+    fun playLibraryQueue(sourceType: String, selectedUri: String, shuffle: Boolean = false, quality: String = "all", query: String = "", sort: String = "title") {
         beginQueueRequest()
-        controller?.let { sendLibraryQueue(it, sourceType, selectedUri, shuffle, quality = quality, query = query) }
+        controller?.let { sendLibraryQueue(it, sourceType, selectedUri, shuffle, quality = quality, query = query, sort = sort) }
             ?: run {
-                pendingQueue = PendingQueueRequest.Library(sourceType, selectedUri, shuffle, quality, query)
+                pendingQueue = PendingQueueRequest.Library(sourceType, selectedUri, shuffle, quality, query, sort)
                 pendingPlay = true
             }
     }
 
-    private fun sendLibraryQueue(player: MediaController, sourceType: String, selectedUri: String, shuffle: Boolean, startPlayback: Boolean = true, quality: String = "all", query: String = "") {
+    private fun sendLibraryQueue(player: MediaController, sourceType: String, selectedUri: String, shuffle: Boolean, startPlayback: Boolean = true, quality: String = "all", query: String = "", sort: String = "title") {
         val requestId = queueRequestId
         val result = player.sendCustomCommand(
             androidx.media3.session.SessionCommand(LIBRARY_QUEUE_ACTION, android.os.Bundle.EMPTY),
@@ -437,6 +447,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                 putString("source_type", sourceType)
                 putString("quality", quality)
                 putString("query", query)
+                putString("sort", sort)
                 putString("selected_uri", selectedUri)
                 putBoolean("shuffle", shuffle)
                 putBoolean("start_playback", startPlayback)
@@ -545,10 +556,10 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
             bitDepth = cachedBitDepth,
             fileSize = cachedFileSize,
             sourceLabel = cachedSourceLabel,
-            transportLabel = currentUri?.let { NavidromeStreamingSettings.transportLabel(cachedSourceType, it, player.playbackState == Player.STATE_BUFFERING) },
+            transportLabel = currentUri?.let { NavidromeStreamingSettings.transportLabel(cachedSourceType, it, player.playbackState == Player.STATE_BUFFERING, vietnamese) },
             outputDevice = cachedOutputDevice,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
-            errorMessage = player.playerError?.let { PlaybackPresentation.friendlyError(it, currentUri) } ?: clientError,
+            errorMessage = player.playerError?.let { PlaybackPresentation.friendlyError(it, currentUri, vietnamese) } ?: clientError,
         )
         
         if (_snapshot.value != newSnapshot) {
@@ -600,13 +611,13 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
                         cachedFileSize = metadata.fileSize
                         cachedDurationMs = metadata.durationMs
                         cachedSourceType = metadata.sourceType
-                        cachedSourceLabel = PlaybackPresentation.sourceLabel(metadata.sourceType, metadata.uri)
+                        cachedSourceLabel = PlaybackPresentation.sourceLabel(metadata.sourceType, metadata.uri, vietnamese)
                         _snapshot.value = _snapshot.value.copy(
                             currentTitle = metadata.title, currentArtist = metadata.artist,
                             codec = metadata.codec, bitrate = metadata.bitrate,
                             sampleRate = metadata.sampleRate, bitDepth = metadata.bitDepth,
                             fileSize = metadata.fileSize, sourceLabel = cachedSourceLabel,
-                            transportLabel = NavidromeStreamingSettings.transportLabel(metadata.sourceType, uri, player.playbackState == Player.STATE_BUFFERING),
+                            transportLabel = NavidromeStreamingSettings.transportLabel(metadata.sourceType, uri, player.playbackState == Player.STATE_BUFFERING, vietnamese),
                             artworkData = cachedArtworkData,
                         )
                         val item = player.currentMediaItem
@@ -705,7 +716,7 @@ class PlaybackController(context: Context, externalScope: CoroutineScope? = null
 
     private fun formatOutputDevice(device: android.media.AudioDeviceInfo): String {
         val name = device.productName?.toString()?.trim().orEmpty().ifBlank { hires.vppdangngoan.vthiresaudio.core.common.AppLanguage.text(appContext, "Không rõ thiết bị", "Unknown device") }
-        return PlaybackPresentation.outputDeviceLabel(device.type, name)
+        return PlaybackPresentation.outputDeviceLabel(device.type, name, vietnamese)
     }
 }
 
@@ -716,11 +727,12 @@ internal fun progressTickMs(observed: Boolean, playing: Boolean, fast: Boolean):
     else -> 250L
 }
 
-private suspend fun connectWithRetry(context: android.content.Context, token: SessionToken, onDisconnected: (MediaController) -> Unit): MediaController {
+private suspend fun connectWithRetry(context: android.content.Context, token: SessionToken, onDisconnected: (MediaController) -> Unit, onExtras: (android.os.Bundle) -> Unit): MediaController {
     return retryPlaybackConnection(discard = { it: MediaController -> it.release() }) {
         val future = MediaController.Builder(context, token)
             .setListener(object : MediaController.Listener {
                 override fun onDisconnected(controller: MediaController) = onDisconnected(controller)
+                override fun onExtrasChanged(controller: MediaController, extras: android.os.Bundle) = onExtras(extras)
             })
             .buildAsync()
         var acquired = false

@@ -9,7 +9,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
-import hires.vppdangngoan.vthiresaudio.feature.player.WaveformProgress
+import hires.vppdangngoan.vthiresaudio.feature.player.PlayerSeekBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,7 +23,7 @@ class WaveformSeekTest {
         val seeks = mutableListOf<Long>()
         compose.runOnUiThread {
             compose.activity.setContent {
-                MaterialTheme { WaveformProgress(position.longValue, 100_000, "track", { seeks += it }, Modifier.testTag("wave")) }
+                MaterialTheme { PlayerSeekBar({ position.longValue }, 100_000, "track", { seeks += it }, Modifier.testTag("wave"), waveform = FloatArray(100) { .5f }) }
             }
         }
         val wave = compose.onNodeWithTag("wave")

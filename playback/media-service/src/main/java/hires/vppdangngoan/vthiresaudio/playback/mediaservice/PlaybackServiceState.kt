@@ -79,6 +79,8 @@ internal class QueueRequestGate {
 internal class SleepCompletionCounter {
     var remaining: Int = 0
         private set
+    /** True when the song playing now is the last one, so the player can stop exactly at its end. */
+    val endsWithCurrentSong: Boolean get() = remaining == 1
     fun arm(count: Int) { remaining = count.coerceAtLeast(0) }
     fun cancel() { remaining = 0 }
     fun completed(): Boolean {

@@ -25,7 +25,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
-/** The transport buttons lie on top of the waveform, so holding one and dragging must still seek. */
+/** The seek bar stands on its own above the buttons: dragging it seeks once, to where the finger is. */
 class NowPlayingSeekTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -53,7 +53,7 @@ class NowPlayingSeekTest {
         compose.waitUntil(20_000) { runCatching { compose.onAllNodesWithText("Đang phát").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false) }
         compose.onNodeWithText("Đang phát").performClick()
         compose.waitUntil(20_000) { controller.snapshot.value.currentUri == uri && controller.progress.value.durationMs > 0 }
-        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Shuffle").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Tiến trình ca khúc").fetchSemanticsNodes().isNotEmpty() }
     }
 
     @After fun cleanUp() {
@@ -66,20 +66,28 @@ class NowPlayingSeekTest {
         file.delete()
     }
 
-    @Test fun holdingAButtonAndDraggingSeeksWithoutPressingIt() {
-        val shuffled = controller.snapshot.value.shuffleEnabled
-        compose.onAllNodesWithContentDescription("Shuffle").onFirst().performTouchInput {
-            down(center)
-            advanceEventTime(900)
-            repeat(10) { moveBy(Offset(30f, 0f)) }
+    @Test fun draggingTheSeekBarSeeksToTheFinger() {
+        compose.onAllNodesWithContentDescription("Tiến trình ca khúc").onFirst().performTouchInput {
+            down(Offset(width * .1f, height / 2f))
+            repeat(10) { moveBy(Offset(width * .04f, 0f)) }
             up()
         }
         compose.waitUntil(5_000) { controller.progress.value.positionMs > 0 }
-        compose.mainClock.advanceTimeBy(500)
-        val expected = 300L * SECONDS * 1000 / context.resources.displayMetrics.widthPixels
+        val expected = SECONDS * 1000L / 2
         val actual = controller.progress.value.positionMs
-        assertTrue("expected about $expected, was $actual", actual in expected * 6 / 10..expected * 14 / 10)
-        assertTrue("the button itself must not react", controller.snapshot.value.shuffleEnabled == shuffled)
+        assertTrue("expected about $expected, was $actual", actual in expected - 2_000..expected + 2_000)
+    }
+
+    @Test fun theSleepTimerIsShownAndCanBeCancelled() {
+        compose.runOnUiThread { controller.setSleepTimerMinutes(15) }
+        compose.waitUntil(5_000) { controller.sleepTimer.value.endsAtMs != null }
+        // The label ticks on the test's own clock, so either of the first two minutes will do.
+        compose.waitUntil(10_000) { listOf("15:00", "14:").any { compose.onAllNodesWithText(it, substring = true).fetchSemanticsNodes().isNotEmpty() } }
+        compose.runOnUiThread { controller.setSleepTimerSongs(1) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Hết bài này").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnUiThread { controller.cancelSleepTimer() }
+        compose.waitUntil(5_000) { !controller.sleepTimer.value.active }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Hẹn giờ").fetchSemanticsNodes().isNotEmpty() }
     }
 
     private companion object { const val SECONDS = 60 }

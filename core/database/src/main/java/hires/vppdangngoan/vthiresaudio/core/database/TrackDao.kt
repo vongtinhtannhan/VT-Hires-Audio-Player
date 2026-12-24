@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.Flow
 import androidx.paging.PagingSource
 
 private const val FILTERED_SONGS = " FROM library_tracks AS tracks LEFT JOIN music_sources ON music_sources.id = tracks.sourceId WHERE (:sourceType = 'all' OR LOWER(music_sources.type) = LOWER(:sourceType)) AND (:quality = 'all' OR LOWER(tracks.qualityCategory) = LOWER(:quality)) AND (:query = '' OR tracks.searchKey GLOB :queryPattern OR tracks.albumId IN (SELECT id FROM albums WHERE titleSort GLOB :queryPattern))"
-private const val SONG_ORDER = " ORDER BY tracks.titleSort, tracks.id"
 
 
 /** Pattern for `searchKey GLOB`. The key is lower case with diacritics removed (SQLite's own
@@ -47,6 +46,52 @@ private const val GROUP_KEY = "CASE :kind WHEN 'album' THEN CAST(tracks.albumId 
 interface TrackDao {
     @Query(QUEUE_COLUMNS + FILTERED_SONGS + SONG_ORDER)
     suspend fun queueSnapshot(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<QueueTrack>
+
+    @Query(QUEUE_COLUMNS + FILTERED_SONGS + ADDED_ORDER)
+    suspend fun queueByAdded(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<QueueTrack>
+
+    @Query(QUEUE_COLUMNS + FILTERED_SONGS + PLAYED_ORDER)
+    suspend fun queueByPlayed(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<QueueTrack>
+
+    @Query(QUEUE_COLUMNS + FILTERED_SONGS + ARTIST_ORDER)
+    suspend fun queueByArtist(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<QueueTrack>
+
+    @Query(QUEUE_COLUMNS + FILTERED_SONGS + DURATION_ORDER)
+    suspend fun queueByDuration(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<QueueTrack>
+
+    @Query(QUEUE_COLUMNS + FILTERED_SONGS + QUALITY_ORDER)
+    suspend fun queueByQuality(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): List<QueueTrack>
+
+    /** The filtered library in the order the song list shows it. */
+    suspend fun sortedQueueSnapshot(sort: SongSort, sourceType: String, quality: String, query: String): List<QueueTrack> = when (sort) {
+        SongSort.TITLE -> queueSnapshot(sourceType, quality, query)
+        SongSort.ADDED -> queueByAdded(sourceType, quality, query)
+        SongSort.PLAYED -> queueByPlayed(sourceType, quality, query)
+        SongSort.ARTIST -> queueByArtist(sourceType, quality, query)
+        SongSort.DURATION -> queueByDuration(sourceType, quality, query)
+        SongSort.QUALITY -> queueByQuality(sourceType, quality, query)
+    }
+
+    suspend fun filteredIds(sort: SongSort, sourceType: String, quality: String, query: String): List<Long> =
+        sortedQueueSnapshot(sort, sourceType, quality, query).map { it.id }
+
+    @Query("SELECT * FROM library_tracks AS tracks WHERE id IN (:ids)")
+    suspend fun tracksByIds(ids: List<Long>): List<TrackEntity>
+
+    /** The visible songs among [ids], in the order of [ids]. */
+    suspend fun tracksInOrder(ids: List<Long>): List<TrackEntity> {
+        val byId = ids.distinct().chunked(500).flatMap { tracksByIds(it) }.associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
+    @Query("UPDATE tracks SET isFavorite = :favorite, favoriteAt = CASE WHEN :favorite = 1 THEN :changedAt ELSE NULL END WHERE id IN (:ids) AND isFavorite != :favorite")
+    suspend fun setFavoritesChunk(ids: List<Long>, favorite: Boolean, changedAt: Long)
+
+    /** One transaction, so observers refresh once. Songs already in the wanted state keep their date. */
+    @Transaction
+    suspend fun setFavorites(ids: List<Long>, favorite: Boolean, changedAt: Long = System.currentTimeMillis()) {
+        ids.distinct().chunked(500).forEach { setFavoritesChunk(it, favorite, changedAt) }
+    }
 
     @Query("SELECT tracks.*" + FILTERED_SONGS + " AND (:uri = '' OR tracks.uri = :uri) ORDER BY CASE WHEN :shuffle THEN RANDOM() END, tracks.titleSort, tracks.id LIMIT 1")
     suspend fun queueStart(sourceType: String, quality: String, query: String, uri: String, shuffle: Boolean, queryPattern: String = literalSearchGlob(query)): TrackEntity?
@@ -334,6 +379,30 @@ interface TrackDao {
 
     @Query("SELECT tracks.*" + FILTERED_SONGS + SONG_ORDER)
     fun pagingFilteredSongs(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): PagingSource<Int, TrackEntity>
+
+    @Query("SELECT tracks.*" + FILTERED_SONGS + ADDED_ORDER)
+    fun pagingByAdded(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): PagingSource<Int, TrackEntity>
+
+    @Query("SELECT tracks.*" + FILTERED_SONGS + PLAYED_ORDER)
+    fun pagingByPlayed(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): PagingSource<Int, TrackEntity>
+
+    @Query("SELECT tracks.*" + FILTERED_SONGS + ARTIST_ORDER)
+    fun pagingByArtist(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): PagingSource<Int, TrackEntity>
+
+    @Query("SELECT tracks.*" + FILTERED_SONGS + DURATION_ORDER)
+    fun pagingByDuration(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): PagingSource<Int, TrackEntity>
+
+    @Query("SELECT tracks.*" + FILTERED_SONGS + QUALITY_ORDER)
+    fun pagingByQuality(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): PagingSource<Int, TrackEntity>
+
+    fun pagingSortedSongs(sort: SongSort, sourceType: String, quality: String, query: String): PagingSource<Int, TrackEntity> = when (sort) {
+        SongSort.TITLE -> pagingFilteredSongs(sourceType, quality, query)
+        SongSort.ADDED -> pagingByAdded(sourceType, quality, query)
+        SongSort.PLAYED -> pagingByPlayed(sourceType, quality, query)
+        SongSort.ARTIST -> pagingByArtist(sourceType, quality, query)
+        SongSort.DURATION -> pagingByDuration(sourceType, quality, query)
+        SongSort.QUALITY -> pagingByQuality(sourceType, quality, query)
+    }
 
     @Query("SELECT tracks.*" + FILTERED_SONGS + SONG_ORDER)
     fun observeFilteredSongs(sourceType: String, quality: String, query: String, queryPattern: String = literalSearchGlob(query)): Flow<List<TrackEntity>>

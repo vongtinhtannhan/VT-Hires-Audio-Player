@@ -88,6 +88,16 @@ interface PlaylistDao {
         return true
     }
 
+    /** Like [appendTrack] for several songs, in order; returns how many were new to the playlist. */
+    @Transaction
+    suspend fun appendTracks(playlistId: Long, ids: List<Long>): Int {
+        val present = trackIds(playlistId).toHashSet()
+        val fresh = ids.distinct().filter { it !in present }
+        var position = nextPosition(playlistId)
+        fresh.forEach { addTrack(PlaylistTrackEntity(playlistId, it, position++)) }
+        return fresh.size
+    }
+
     /** Visible tracks as lightweight references, for matching imported playlists. */
     @Query("SELECT id, uri, title, artistName, albumArtist FROM library_tracks")
     suspend fun libraryTrackRefs(): List<LibraryTrackRef>

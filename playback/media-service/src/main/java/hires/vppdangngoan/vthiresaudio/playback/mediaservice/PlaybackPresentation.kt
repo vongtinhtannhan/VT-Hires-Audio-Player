@@ -11,17 +11,29 @@ object PlaybackPresentation {
         return if (onDevice) androidx.media3.common.C.WAKE_MODE_LOCAL else androidx.media3.common.C.WAKE_MODE_NETWORK
     }
 
-    fun outputDeviceLabel(type: Int, name: String): String = when (type) {
+    fun outputDeviceLabel(type: Int, name: String, vi: Boolean = true): String = when (type) {
         android.media.AudioDeviceInfo.TYPE_USB_DEVICE, android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "USB DAC/AMP · $name"
         android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
         android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth · $name"
-        android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Loa thiết bị · $name"
-        android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "Loa thoại · $name"
-        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Tai nghe có dây · $name"
+        android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> (if (vi) "Loa thiết bị" else "Phone speaker") + " · $name"
+        android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> (if (vi) "Loa thoại" else "Earpiece") + " · $name"
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> (if (vi) "Tai nghe có dây" else "Wired headphones") + " · $name"
         else -> name
     }
-    fun friendlyError(error: androidx.media3.common.PlaybackException, uri: String?): String {
+    fun friendlyError(error: androidx.media3.common.PlaybackException, uri: String?, vi: Boolean = true): String {
         val source = sourceName(uri)
+        if (!vi) return when (PlaybackFailure.of(error)) {
+            PlaybackFailure.PERMISSION -> source?.let { "$it refused access to the file. Check the account and folder permissions." }
+                ?: "Cannot read the file. Grant the Audio permission again."
+            PlaybackFailure.AUTH -> "${source ?: "The music server"} refused access. Check your sign-in."
+            PlaybackFailure.NOT_FOUND -> "The file was not found on its source."
+            PlaybackFailure.TIMEOUT -> "${source ?: "The music"} server is not responding. Check the connection."
+            PlaybackFailure.NETWORK -> "Cannot connect to ${source ?: "the music source"}. Check the network."
+            PlaybackFailure.SERVER -> "${source ?: "The music"} server has a problem. Try again later."
+            PlaybackFailure.UNSUPPORTED -> "The file is damaged or this device does not support its format."
+            PlaybackFailure.OUTPUT -> "The audio device cannot play this song."
+            PlaybackFailure.OTHER -> "Cannot play this song (${error.errorCodeName.removePrefix("ERROR_CODE_")})."
+        }
         return when (PlaybackFailure.of(error)) {
             PlaybackFailure.PERMISSION -> source?.let { "$it từ chối quyền đọc tệp nhạc. Hãy kiểm tra tài khoản và quyền thư mục." }
                 ?: "Không thể đọc tệp nhạc. Hãy cấp lại quyền Âm thanh."
@@ -37,18 +49,18 @@ object PlaybackPresentation {
         }
     }
 
-    fun sourceLabel(type: String?, uri: String?): String = when (type?.lowercase()) {
-        "local" -> "Bộ nhớ thiết bị"
+    fun sourceLabel(type: String?, uri: String?, vi: Boolean = true): String = when (type?.lowercase()) {
+        "local" -> if (vi) "Bộ nhớ thiết bị" else "On this device"
         "navidrome" -> "Navidrome"
         "smb" -> "SMB"
         "webdav" -> "WebDAV"
-        else -> sourceName(uri) ?: "Nguồn nhạc"
+        else -> sourceName(uri) ?: if (vi) "Nguồn nhạc" else "Music source"
     }
 
-    fun transportLabel(type: String?, uri: String?, buffering: Boolean): String = when {
-        buffering -> "Đang tải dữ liệu"
-        type.equals("local", true) || uri.orEmpty().startsWith("content://") || uri.orEmpty().startsWith("file://") -> "Phát từ thiết bị"
-        else -> "Đang phát trực tuyến"
+    fun transportLabel(type: String?, uri: String?, buffering: Boolean, vi: Boolean = true): String = when {
+        buffering -> if (vi) "Đang tải dữ liệu" else "Buffering"
+        type.equals("local", true) || uri.orEmpty().startsWith("content://") || uri.orEmpty().startsWith("file://") -> if (vi) "Phát từ thiết bị" else "Playing from this device"
+        else -> if (vi) "Đang phát trực tuyến" else "Streaming"
     }
 
     private fun sourceName(uri: String?): String? = when {

@@ -31,15 +31,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import hires.vppdangngoan.vthiresaudio.core.database.MusicDatabaseProvider
 import hires.vppdangngoan.vthiresaudio.core.database.TrackEntity
+import hires.vppdangngoan.vthiresaudio.feature.player.tr
 
 @Composable
 fun HistoryScreen(modifier: Modifier = Modifier) {
-    TrackListScreen("RECENT", "History", modifier) { MusicDatabaseProvider.get(LocalContext.current).trackDao().observeHistory().collectAsStateWithLifecycle(emptyList()).value }
+    TrackListScreen(tr("GẦN ĐÂY", "RECENT"), tr("Lịch sử", "History"), modifier) { MusicDatabaseProvider.get(LocalContext.current).trackDao().observeHistory().collectAsStateWithLifecycle(emptyList()).value }
 }
 
 @Composable
 fun FavoritesScreen(modifier: Modifier = Modifier) {
-    TrackListScreen("COLLECTION", "Favorites", modifier) { MusicDatabaseProvider.get(LocalContext.current).trackDao().observeFavorites().collectAsStateWithLifecycle(emptyList()).value }
+    TrackListScreen(tr("BỘ SƯU TẬP", "COLLECTION"), tr("Yêu thích", "Favorites"), modifier) { MusicDatabaseProvider.get(LocalContext.current).trackDao().observeFavorites().collectAsStateWithLifecycle(emptyList()).value }
 }
 
 @Composable
@@ -50,13 +51,13 @@ private fun TrackListScreen(overline: String, title: String, modifier: Modifier,
         item {
             Text(overline, style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp), color = scheme.primary)
             Text(title, style = MaterialTheme.typography.headlineLarge, color = scheme.onBackground)
-            Text("${items.size} tracks", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            Text(tr("${items.size} bài hát", "${items.size} songs"), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
         }
         if (items.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("♫", style = MaterialTheme.typography.displayMedium, color = scheme.primary)
-                Text("Nothing here yet", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+                Text(tr("Chưa có gì ở đây", "Nothing here yet"), style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
             }
         }
         itemsIndexed(items, key = { _, it -> it.id }) { index, track -> TrackListRow(index, track) }

@@ -88,4 +88,25 @@ class BackupRestoreTest {
             assertEquals("original", db.maintenanceDao().lyricsBackup().single().content)
         } finally { db.close() }
     }
+
+    @Test fun themeAndSortChoicesTravelWithTheBackup() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val prefs = context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE)
+        prefs.edit().putString("theme_mode", "system").putBoolean("pure_black", true).putString("library_sort", "added").commit()
+        val exported = BackupSettings.export(context)
+        prefs.edit().clear().commit()
+        BackupSettings.validate(exported)
+        BackupSettings.restore(context, exported)
+        assertEquals("system", prefs.getString("theme_mode", null))
+        assertTrue(prefs.getBoolean("pure_black", false))
+        assertEquals("added", prefs.getString("library_sort", null))
+    }
+
+    @Test fun aThemeFromAnOldBackupIsNotHiddenByTheNewerSetting() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val prefs = context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE)
+        prefs.edit().putString("theme_mode", "dark").commit()
+        UserDataBackup.restoreAppearance(context, document().getJSONObject("settings").put("darkTheme", false))
+        assertEquals(hires.vppdangngoan.vthiresaudio.core.common.ThemeMode.LIGHT, hires.vppdangngoan.vthiresaudio.core.common.ThemeMode.read(prefs))
+    }
 }
