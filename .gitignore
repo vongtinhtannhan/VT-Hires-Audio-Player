@@ -51,3 +51,6 @@ keystore.properties
 /*.png
 /fix_*.py
 /update_*.py
+
+# Local helper scripts, old build artifacts and the key tool
+/tools/
