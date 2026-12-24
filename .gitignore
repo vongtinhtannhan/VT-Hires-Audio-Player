@@ -54,3 +54,8 @@ keystore.properties
 
 # Local helper scripts, old build artifacts and the key tool
 /tools/
+
+# Internal notes stay local; only the README is published
+*.md
+!/README.md
+/docs/

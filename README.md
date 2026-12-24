@@ -1,6 +1,6 @@
 # VT Hires Audio Player
 
-![VT Hires Audio Player](docs/assets/vt-hires-audio-player-banner.png)
+![VT Hires Audio Player](.github/banner.png)
 
 Trình nghe nhạc cho Android, viết bằng Kotlin và Jetpack Compose. Phát nhạc trong máy, trên NAS (SMB/WebDAV) và từ máy chủ Navidrome; hỗ trợ USB DAC, lời bài hát đồng bộ và Android Auto.
 
