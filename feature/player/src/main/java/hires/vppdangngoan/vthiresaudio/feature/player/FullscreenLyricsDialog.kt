@@ -68,6 +68,7 @@ internal fun NowPlayingLyricPreview(lyric: String?, translation: String?, positi
             Text(lyric.orEmpty(), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
         if (!translation.isNullOrBlank()) Text(translation, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.tertiary, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        if (!translation.isNullOrBlank()) GoogleTranslateAttribution()
     }
 }
 
@@ -125,6 +126,7 @@ internal fun FullscreenLyricsDialog(lines: List<LrcLine>, translated: List<LrcLi
                         if (!translatedLine.isNullOrBlank()) Text(translatedLine, style = if (current) otherStyle else translationStyle, color = if (current) LyricTranslationColor else LyricTranslationColor.copy(alpha = .52f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 5.dp))
                     }
                 }
+                if (translated.isNotEmpty() || plainTranslation.isNotEmpty()) GoogleTranslateAttribution(Modifier.padding(top = 8.dp), onDark = true)
             }
             Row(Modifier.align(Alignment.BottomStart).padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (artwork != null) androidx.compose.foundation.Image(artwork, tr("Ảnh bìa album", "Album artwork"), Modifier.size(64.dp).shadow(12.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)

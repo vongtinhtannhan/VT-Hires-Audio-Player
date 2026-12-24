@@ -58,7 +58,7 @@ internal fun NowPlayingMenuSheet(title: String?, trackKnown: Boolean, hasLyrics:
             item(NowPlayingMenuItem.FULLSCREEN_LYRICS, Icons.Outlined.Fullscreen, tr("Lời toàn màn hình", "Full-screen lyrics"), hasTimedLyrics)
             item(NowPlayingMenuItem.FIND_LYRICS, Icons.Outlined.Search, tr("Tìm lời khác", "Find other lyrics"))
             item(NowPlayingMenuItem.SYNC_LYRICS, Icons.Outlined.Sync, tr("Chỉnh lời sớm hoặc trễ", "Shift lyrics earlier or later"), hasTimedLyrics)
-            item(NowPlayingMenuItem.TRANSLATE_LYRICS, Icons.Outlined.Translate, tr("Dịch lại lời", "Translate lyrics again"), hasLyrics)
+            item(NowPlayingMenuItem.TRANSLATE_LYRICS, Icons.Outlined.Translate, tr("Dịch lại bằng Google", "Translate with Google again"), hasLyrics)
             group(tr("Phát", "Playback"))
             item(NowPlayingMenuItem.SLEEP_TIMER, Icons.Outlined.Bedtime, tr("Hẹn giờ ngủ", "Sleep timer"), detail = sleepLabel)
             item(NowPlayingMenuItem.QUEUE, Icons.AutoMirrored.Outlined.QueueMusic, tr("Hàng đợi", "Queue"), hasQueue)

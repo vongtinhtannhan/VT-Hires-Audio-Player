@@ -375,6 +375,7 @@ class MainActivity : ComponentActivity() {
                         composable(SettingsRoutes.OFFLINE) { SettingsSubpage(settingsLabel(), settingsBack) { OfflineCacheScreen() } }
                         composable(SettingsRoutes.DIAGNOSTICS) { SettingsSubpage(settingsLabel(), settingsBack) { DiagnosticScreen(controller, vietnamese) } }
                         // Legacy routes: the old catch-all page now lands on Background tasks; the combined remote list on Network servers.
+                        composable(SettingsRoutes.LICENSES) { SettingsSubpage(settingsLabel(), settingsBack) { LicensesScreen(vietnamese) } }
                         composable(SettingsRoutes.LEGACY_ADVANCED) { SettingsSubpage(settingsLabel(), settingsBack) { SettingsHubScreen(vietnamese, SettingsHubSection.TASKS) } }
                         composable(SettingsRoutes.LEGACY_REMOTE) { SettingsSubpage(settingsLabel(), settingsBack) { MusicSourcesOverviewScreen(vietnamese, navController) } }
                         composable("collection/{kind}/{value}", deepLinks = listOf(navDeepLink { uriPattern = "vthires://collection/{kind}/{value}" }), arguments = listOf(navArgument("kind") { type = NavType.StringType }, navArgument("value") { type = NavType.StringType })) { entry ->

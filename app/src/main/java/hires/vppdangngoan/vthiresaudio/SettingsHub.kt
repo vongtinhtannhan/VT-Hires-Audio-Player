@@ -393,6 +393,7 @@ fun SettingsHubScreen(
             SettingsSectionLabel(if (vi) "Xử lý hàng loạt" else "Bulk actions")
             SettingsGroup {
                 SettingsBlock {
+                    Text(if (vi) "Phần dịch dùng Google Translate service." else "Translation uses the Google Translate service.", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
                     Button({ enqueueLyricsWork(hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.MODE_DOWNLOAD) }, Modifier.fillMaxWidth().height(48.dp), enabled = downloadInfo?.state != androidx.work.WorkInfo.State.RUNNING) { Text(if (vi) "Tải lyric cho cả thư viện" else "Download lyrics for library", maxLines = 1) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         androidx.compose.material3.FilledTonalButton({ enqueueLyricsWork(hires.vppdangngoan.vthiresaudio.LyricsMaintenanceWorker.MODE_TRANSLATE, false) }, Modifier.weight(1f), enabled = translationEnabled && translationInfo?.state != androidx.work.WorkInfo.State.RUNNING) { Text(if (vi) "Dịch bài chưa dịch" else "Translate missing", maxLines = 1) }

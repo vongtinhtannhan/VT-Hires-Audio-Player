@@ -194,7 +194,8 @@ private fun LyricsEditor(modifier: Modifier, controller: PlaybackController,
             LyricsCard("Translation") {
                 OutlinedTextField(language, { language = it; lyricsPrefs.edit().putString("language", it).apply() }, label = { Text(tr("Ngôn ngữ dịch", "Translation language")) }, singleLine = true, shape = fieldShape, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(translation, { translation = it }, label = { Text(tr("Bản dịch", "Translation")) }, shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 200.dp))
-                FilledTonalButton(onClick = ::translateNow, enabled = source.isNotBlank() && language.isNotBlank(), shape = CircleShape, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(tr("Dịch bằng ML Kit (ngoại tuyến)", "Translate with ML Kit (offline)")) }
+                if (translation.isNotBlank()) GoogleTranslateAttribution()
+                FilledTonalButton(onClick = ::translateNow, enabled = source.isNotBlank() && language.isNotBlank(), shape = CircleShape, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(tr("Dịch bằng Google (ngoại tuyến)", "Translate with Google (offline)")) }
                 if (translateStatus.isNotBlank()) StatusText(translateStatus)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("Hiện bản dịch", "Show translation"), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, modifier = Modifier.weight(1f))

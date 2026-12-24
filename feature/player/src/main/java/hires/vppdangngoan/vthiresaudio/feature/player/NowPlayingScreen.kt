@@ -511,13 +511,17 @@ private fun LyricsCard(lines: List<LrcLine>, activeIndex: Int, plain: String?, t
         if (lines.isEmpty()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp)) {
                 Text(plain?.takeIf { it.isNotBlank() } ?: tr("Bài này chưa có lời", "No lyrics for this song"), color = scheme.onSurface)
-                if (!translation.isNullOrBlank()) Text(translation, Modifier.padding(top = 10.dp), color = scheme.tertiary)
+                if (!translation.isNullOrBlank()) {
+                    Text(translation, Modifier.padding(top = 10.dp), color = scheme.tertiary)
+                    GoogleTranslateAttribution(Modifier.padding(top = 6.dp))
+                }
             }
             return@Card
         }
         val listState = rememberLazyListState(activeIndex)
         LaunchedEffect(activeIndex) { listState.animateScrollToItem(activeIndex) }
-        LazyColumn(Modifier.fillMaxSize(), listState, contentPadding = PaddingValues(vertical = 120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), listState, contentPadding = PaddingValues(vertical = 120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             items(lines.size) { index ->
                 val line = lines[index]
                 val alpha = if (index == activeIndex) 1f else .5f
@@ -527,6 +531,8 @@ private fun LyricsCard(lines: List<LrcLine>, activeIndex: Int, plain: String?, t
                     if (!translated.isNullOrBlank()) Text(translated, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.tertiary.copy(alpha = alpha), textAlign = TextAlign.Center)
                 }
             }
+        }
+        if (translation != null) GoogleTranslateAttribution(Modifier.padding(vertical = 6.dp))
         }
     }
 }

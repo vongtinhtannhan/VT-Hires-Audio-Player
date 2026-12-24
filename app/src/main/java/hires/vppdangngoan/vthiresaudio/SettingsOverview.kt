@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import androidx.compose.material.icons.outlined.Description
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkQuery
@@ -130,6 +131,12 @@ fun SettingsOverviewScreen(vietnamese: Boolean, themeMode: hires.vppdangngoan.vt
                 if (vi) "Log phát nhạc và báo cáo lỗi" else "Playback log and error report",
                 Icons.Outlined.MonitorHeart, SettingsAccents.Rose,
             ) { open(SettingsRoutes.DIAGNOSTICS) }
+            SettingsDivider()
+            SettingsNavRow(
+                if (vi) "Giấy phép mã nguồn mở" else "Open source licences",
+                if (vi) "Thư viện sử dụng và ghi nguồn Google Dịch" else "Libraries used and Google Translate notice",
+                Icons.Outlined.Description, SettingsAccents.Violet,
+            ) { open(SettingsRoutes.LICENSES) }
         }
     }
 }
@@ -198,10 +205,11 @@ object SettingsRoutes {
     const val OFFLINE = "offline-cache"
     const val DIAGNOSTICS = "diagnostics"
     const val DUPLICATES = "duplicates"
+    const val LICENSES = "settings-licenses"
 
     /** Legacy routes kept so old deep links / back stacks still resolve. */
     const val LEGACY_ADVANCED = "settings-advanced"
     const val LEGACY_REMOTE = "remote-sources"
 
-    val all = setOf(APPEARANCE, PLAYBACK, AUDIO_OUTPUT, LIBRARY, SOURCES, NAVIDROME, SMB, WEBDAV, LYRICS, TASKS, OFFLINE, DIAGNOSTICS, DUPLICATES, LEGACY_ADVANCED, LEGACY_REMOTE)
+    val all = setOf(APPEARANCE, PLAYBACK, AUDIO_OUTPUT, LIBRARY, SOURCES, NAVIDROME, SMB, WEBDAV, LYRICS, TASKS, OFFLINE, DIAGNOSTICS, DUPLICATES, LICENSES, LEGACY_ADVANCED, LEGACY_REMOTE)
 }
